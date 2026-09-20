@@ -126,4 +126,7 @@ def _start_scheduler(app):
 
 if __name__ == "__main__":
     app = create_app()
-    app.run(debug=True, port=5000)
+    # The Store build of Python serves its stdlib from a virtual filesystem
+    # whose stat results keep shifting, which the reloader reads as constant
+    # edits and restarts on forever. Watch our own files only.
+    app.run(debug=True, port=5000, exclude_patterns=["*WindowsApps*"])

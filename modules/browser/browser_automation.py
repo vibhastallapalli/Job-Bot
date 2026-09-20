@@ -624,7 +624,10 @@ class ApplicationBot:
                 value = self._resolve(label or "", inp.get_attribute("type") or "text")
                 if not value:
                     if _is_required(inp):
-                        ai_val = _try_ai_answer(
+                        # Easy Apply asks from a small fixed vocabulary that
+                        # _resolve already covers, so the modal path never
+                        # spends a token. Offsite ATS forms are open-ended.
+                        ai_val = "" if self._scope == _MODAL else _try_ai_answer(
                             label or "", inp.get_attribute("type") or "text",
                             None, self._config, getattr(self, "_current_job", {}),
                         )
@@ -786,6 +789,14 @@ class ApplicationBot:
         for pattern, key in self._LABEL_MAP.items():
             if pattern in lbl:
                 return self._applicant_value(key)
+
+        # Whatever is left on an Easy Apply step is almost always a count
+        # question ("how many years with X"), and LinkedIn rejects anything
+        # but a whole number there. years_experience is the honest answer.
+        # ponytail: one number for every count question; split the config
+        # key per skill if the blanket answer starts costing interviews.
+        if input_type == "number" or "how many" in lbl or "number of" in lbl:
+            return str(ans.get("years_experience", "") or "0")
 
         return ""
 

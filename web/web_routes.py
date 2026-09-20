@@ -697,7 +697,7 @@ def automate_job(job_id):
     t.start()
 
     flash(
-        "Easy Apply automation started in the background. "
+        "Application automation started in the background. "
         "Watch the Logs page for progress.",
         "info",
     )

@@ -40,7 +40,28 @@ def test_scope_switching():
     assert "artdeco" not in bot._file_input
 
 
+def test_easy_apply_needs_no_model():
+    bot = ApplicationBot({
+        "browser":   {"headless": True},
+        "applicant": {"name": "Ada Lovelace", "email": "ada@example.com"},
+        "answers":   {"years_experience": "3"},
+    })
+
+    # Mapped labels keep winning.
+    assert bot._resolve("Email address", "text") == "ada@example.com"
+
+    # The count questions LinkedIn pads Easy Apply with have to resolve
+    # locally, or every one of them turns into a paid model call.
+    assert bot._resolve("How many people have you managed?", "text") == "3"
+    assert bot._resolve("Rate your skill", "number") == "3"
+
+    # Genuinely open-ended prompts stay empty — only the offsite path is
+    # allowed to hand those to the model.
+    assert bot._resolve("Why do you want to work here?", "textarea") == ""
+
+
 if __name__ == "__main__":
     test_ats_detection()
     test_scope_switching()
+    test_easy_apply_needs_no_model()
     print("ok")

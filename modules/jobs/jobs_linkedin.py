@@ -1,5 +1,5 @@
 """
-LinkedIn Easy Apply job scraper using Playwright.
+LinkedIn job scraper using Playwright.
 
 Auth flow:
   - First run: opens the login page, fills credentials, saves browser storage
@@ -11,11 +11,11 @@ Auth flow:
 
 Scrape flow (per search query × location pair):
   1. Build search queries: keyword + job_type + term_length combinations.
-  2. Build a LinkedIn Jobs search URL with f_AL=true (Easy Apply only).
+  2. Build a LinkedIn Jobs search URL (Easy Apply is no longer forced).
   3. Load up to max_pages pages (25 jobs each).
   4. For each job card, click it to load the right-side detail panel.
   5. Extract: title, company, location, applicant count, full description.
-  6. Verify the Easy Apply button is present in the detail panel.
+  6. Record whether the apply button is Easy Apply or an offsite link.
   7. Post-filter by applicant_count if applicant_filter is set (under_10/25/50/100).
   8. Skip jobs already in the DB (checked by canonical URL).
   9. Insert new jobs into the DB and log progress in real time.
@@ -468,7 +468,6 @@ class LinkedInScraper:
             params = {
                 "keywords": query,
                 "location": location,
-                "f_AL":     "true",   # Easy Apply filter
                 "f_TPR":    tpr,
                 "start":    page_num * 25,
             }
@@ -603,9 +602,9 @@ class LinkedInScraper:
 
         _jitter(0.8, 1.5)
 
-        # ── Step 4: verify Easy Apply button is present ────────────────────
-        if not _is_easy_apply(page, _EASY_APPLY_BTN):
-            return None
+        # ── Step 4: Easy Apply or offsite? Keep both — the bot has an
+        # external-ATS path now, so an offsite job is still worth saving.
+        easy_apply = _is_easy_apply(page, _EASY_APPLY_BTN)
 
         # ── Step 5: extract detail panel data ─────────────────────────────
         title       = _sel_text(page, _DETAIL_TITLE)    or card_title    or "Unknown"
@@ -621,7 +620,7 @@ class LinkedInScraper:
             location=location.strip(),
             description=description.strip(),
             applicant_count=applicants,
-            easy_apply=True,
+            easy_apply=easy_apply,
         )
 
     # ── Page helpers ─────────────────────────────────────────────────────────
@@ -762,9 +761,9 @@ def _db_insert(conn, job: ScrapedJob) -> None:
         """INSERT INTO jobs
                (url, title, company, location, source, status,
                 description, applicant_count, easy_apply)
-           VALUES (?, ?, ?, ?, 'linkedin', 'discovered', ?, ?, 1)""",
+           VALUES (?, ?, ?, ?, 'linkedin', 'discovered', ?, ?, ?)""",
         (job.url, job.title, job.company, job.location,
-         job.description, job.applicant_count),
+         job.description, job.applicant_count, int(job.easy_apply)),
     )
     conn.commit()
 
