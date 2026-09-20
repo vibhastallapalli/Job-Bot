@@ -302,25 +302,37 @@
     {# AI Form Filling #}
     <div class="card stab__card">
       <div class="card__header">
-        <span class="card__title">AI Form Filling</span>
-        <span class="card__header-note">Uses Claude to answer questions your config doesn't cover</span>
+        <span class="card__title">AI</span>
+        <span class="card__header-note">One OpenRouter key covers form answers and resume tailoring</span>
       </div>
       <div class="stab__grid">
 
         <div class="form-group stab__grid--span">
           <label class="check-label check-label--lg">
             <input type="checkbox" name="ai_enabled"
-                   {% if config.ai is defined and config.ai.enabled %}checked{% endif %}
+                   {% if config.openrouter is not defined or config.openrouter.get('answer_questions', True) %}checked{% endif %}
                    class="check-input" />
-            Enable AI form filling
+            Answer unknown form questions
           </label>
           <div class="field-hint" style="margin-left:1.65rem">
-            Required fields your config can't answer are sent to Claude instead of abandoning the application.
+            Required fields your config can't answer are sent to the model instead of abandoning the application.
+          </div>
+        </div>
+
+        <div class="form-group stab__grid--span">
+          <label class="check-label check-label--lg">
+            <input type="checkbox" name="ai_tailor_resume"
+                   {% if config.openrouter is defined and config.openrouter.tailor_resume %}checked{% endif %}
+                   class="check-input" />
+            Tailor the resume per job
+          </label>
+          <div class="field-hint" style="margin-left:1.65rem">
+            Rewrites your resume against each job description before applying. Costs one call per queued job.
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label">Anthropic API key</label>
+          <label class="form-label">OpenRouter API key</label>
           <input class="form-input" type="password" name="ai_api_key"
                  placeholder="Leave blank to keep existing"
                  autocomplete="new-password" />
@@ -329,7 +341,7 @@
         <div class="form-group stab__grid--span">
           <label class="form-label">
             Bio
-            <span class="form-label__note">Claude uses this as source material when answering questions</span>
+            <span class="form-label__note">Used as source material when answering questions</span>
           </label>
           <textarea class="form-input" name="applicant_bio" rows="4" style="resize:vertical"
                     placeholder="Your background, skills, and experience in a short paragraph…">{{ config.applicant.bio if (config.applicant is defined and config.applicant.bio is defined) else '' }}</textarea>

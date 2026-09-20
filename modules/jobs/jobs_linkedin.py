@@ -38,13 +38,22 @@ from playwright.sync_api import (
     TimeoutError as PlaywrightTimeout,
 )
 
+from utils.utils_helpers import launch_chromium
+
 logger = logging.getLogger(__name__)
 
 # ── Selector bundles ───────────────────────────────────────────────────────
 # LinkedIn redesigns their DOM regularly. Each list is tried in order;
 # the first matching, non-empty result wins.
 
-_CARD_SEL        = "li.jobs-search-results__list-item"
+# LinkedIn renamed the list DOM (verified against live pages 2026-09-19):
+# the old jobs-search-results__* names now match nothing. A CSS selector list
+# returns each element once, so listing fallbacks can't double-count.
+_CARD_SEL        = (
+    "li.scaffold-layout__list-item, "
+    "li[data-occludable-job-id], "
+    "li.jobs-search-results__list-item"
+)
 
 _CARD_LINK       = [
     "a.job-card-list__title--link",
@@ -53,14 +62,16 @@ _CARD_LINK       = [
     "a[data-tracking-control-name*='job-card']",
 ]
 _CARD_COMPANY    = [
+    ".artdeco-entity-lockup__subtitle",
     ".job-card-container__primary-description",
     ".job-card-container__company-name",
     "span.artdeco-entity-lockup__subtitle",
 ]
 _CARD_LOCATION   = [
+    ".artdeco-entity-lockup__caption li",
+    "ul.job-card-container__metadata-wrapper li",
     "li.job-card-container__metadata-item",
     ".job-card-container__metadata-item",
-    ".artdeco-entity-lockup__caption li",
 ]
 
 _DETAIL_TITLE    = [
@@ -171,6 +182,7 @@ class LinkedInScraper:
         self.headless = br.get("headless", True)
         self.slow_mo  = br.get("slow_mo_ms", 50)
         self.timeout  = br.get("timeout_ms", 30000)
+        self._browser_cfg = br
 
     # ── Public API ──────────────────────────────────────────────────────────
 
@@ -200,10 +212,8 @@ class LinkedInScraper:
         headless  = False if first_run else self.headless
 
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(
-                headless=headless,
-                slow_mo=self.slow_mo,
-                args=["--disable-blink-features=AutomationControlled"],
+            browser = launch_chromium(
+                pw, self._browser_cfg, headless=headless, slow_mo=self.slow_mo
             )
             ctx = self._build_context(browser)
             page = ctx.new_page()
@@ -479,6 +489,7 @@ class LinkedInScraper:
             # Wait for the job list container
             try:
                 page.wait_for_selector(
+                    ".scaffold-layout__list, "
                     ".jobs-search-results-list, "
                     ".scaffold-layout__list-container, "
                     "ul[class*='jobs-search-results__list']",
@@ -621,7 +632,7 @@ class LinkedInScraper:
             page.evaluate(
                 """() => {
                     const el = document.querySelector(
-                        '.jobs-search-results-list, .scaffold-layout__list-container'
+                        '.scaffold-layout__list, .jobs-search-results-list, .scaffold-layout__list-container'
                     );
                     if (el) el.scrollTop = el.scrollHeight;
                 }"""

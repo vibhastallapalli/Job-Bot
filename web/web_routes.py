@@ -10,7 +10,8 @@ from database.database_db import get_db, DB_PATH
 
 main_bp = Blueprint("main", __name__)
 
-_VALID_STATUSES    = {"discovered", "applied", "interview", "offer", "rejected", "ignored", "queued"}
+_VALID_STATUSES    = {"discovered", "applied", "interview", "offer", "rejected", "ignored",
+                      "queued", "needs_review"}
 _SCRAPE_IN_PROGRESS = False   # guarded by GIL; single scrape at a time
 _SCHEDULER_ACTIVE   = False   # set to True once APScheduler is started
 
@@ -130,8 +131,9 @@ def dashboard():
     ]
     _max_funnel = max(s["count"] for s in _funnel_stages) or 1
     _fstage_h, _fgap = 50, 8
+    for _fs in _funnel_stages:
+        _fs["hw"] = round(20 + 100 * (_fs["count"] / _max_funnel))
     for _fi, _fs in enumerate(_funnel_stages):
-        _fs["hw"]     = round(20 + 100 * (_fs["count"] / _max_funnel))
         _top_y        = _fi * (_fstage_h + _fgap)
         _bot_y        = _top_y + _fstage_h
         _bot_hw       = _funnel_stages[_fi + 1]["hw"] if _fi < len(_funnel_stages) - 1 else max(10, _fs["hw"] - 10)
@@ -195,7 +197,8 @@ def jobs():
     page = min(page, total_pages)
 
     counts = {s: db.execute("SELECT COUNT(*) FROM jobs WHERE status=?", (s,)).fetchone()[0]
-              for s in ("discovered", "applied", "interview", "rejected", "queued")}
+              for s in ("discovered", "applied", "interview", "rejected", "queued",
+                        "needs_review")}
     counts["all"] = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
 
     dow_rows = db.execute(
@@ -213,6 +216,11 @@ def jobs():
     ]
 
     easy_apply_count = db.execute("SELECT COUNT(*) FROM jobs WHERE easy_apply=1").fetchone()[0]
+    _qw, _qp = _QUEUEABLE, []
+    if status_filter != "all":
+        _qw += " AND status=?"
+        _qp.append(status_filter)
+    queueable_count = db.execute(f"SELECT COUNT(*) FROM jobs WHERE {_qw}", _qp).fetchone()[0]
     cutoff_24h = (datetime.utcnow() - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     cutoff_3d  = (datetime.utcnow() - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -235,7 +243,8 @@ def jobs():
                            counts=counts, heatmap=heatmap, cutoff_24h=cutoff_24h,
                            cutoff_3d=cutoff_3d, easy_apply_count=easy_apply_count,
                            kanban_cols=kanban_cols, page=page, total_pages=total_pages,
-                           total_count=total_count, page_size=_PAGE_SIZE)
+                           total_count=total_count, page_size=_PAGE_SIZE,
+                           queueable_count=queueable_count)
 
 
 @main_bp.route("/jobs/search")
@@ -395,14 +404,34 @@ def scrape_status():
 
 # ── Queue ──────────────────────────────────────────────────────────────────
 
+# Easy Apply jobs get submitted end to end; offsite ones get filled and parked
+# in needs_review. Both are worth queueing — only already-handled jobs are not.
+_QUEUEABLE = "status NOT IN ('applied','interview','offer','queued','needs_review')"
+
+
 @main_bp.route("/jobs/queue", methods=["POST"])
 def queue_jobs():
+    db = get_db()
+
+    if request.form.get("all"):
+        where, params = _QUEUEABLE, []
+        status = request.form.get("status", "all")
+        if status != "all":
+            where += " AND status=?"
+            params.append(status)
+        n = db.execute(
+            f"UPDATE jobs SET status='queued', updated_at=CURRENT_TIMESTAMP WHERE {where}",
+            params,
+        ).rowcount
+        db.commit()
+        flash(f"{n} job(s) added to the queue.", "success")
+        return redirect(url_for("main.jobs", status=status))
+
     job_ids = request.form.getlist("job_ids")
     if not job_ids:
         flash("No jobs selected.", "warning")
         return redirect(url_for("main.jobs"))
 
-    db = get_db()
     queued_count = 0
     for raw_id in job_ids:
         try:
@@ -659,12 +688,10 @@ def automate_job(job_id):
         )
         return redirect(url_for("main.settings"))
 
-    resume_path = _find_latest_resume(config)
-
     _AUTOMATION_IN_PROGRESS.add(job_id)
     t = threading.Thread(
         target=_automate_worker,
-        args=(config, dict(job), resume_path),
+        args=(config, dict(job)),
         daemon=True,
     )
     t.start()
@@ -677,21 +704,18 @@ def automate_job(job_id):
     return redirect(url_for("main.job_detail", job_id=job_id))
 
 
-def _find_latest_resume(config: dict):
-    """Return path to the most-recently-modified PDF in the resume output dir, or None."""
-    import glob as _glob
-    output_dir = config.get("resume", {}).get("output_dir", "output/resumes")
-    pattern = os.path.join(output_dir, "*.pdf")
-    pdfs = _glob.glob(pattern)
-    return max(pdfs, key=os.path.getmtime) if pdfs else None
-
-
-def _automate_worker(config: dict, job: dict, resume_path) -> None:
-    """Background thread: run Easy Apply automation for a single job."""
+def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
+    """Background thread: build this job's resume, then run Easy Apply."""
     job_id = job["id"]
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
+        if resume_path is None:
+            # Done here, not in the caller: tailoring costs an API call and a
+            # LaTeX run, which must not block the request or the scheduler tick.
+            from modules.resume.resume_tailor import build_for_job
+            resume_path = build_for_job(config, job, conn)
+
         from modules.browser.browser_automation import ApplicationBot
         bot    = ApplicationBot(config)
         result = bot.apply_job(job, conn, resume_path=resume_path)
@@ -705,7 +729,9 @@ def _automate_worker(config: dict, job: dict, resume_path) -> None:
                 "INSERT INTO logs (level, module, message) VALUES ('WARNING', 'automation', ?)",
                 (f"Auto-apply failed for {job['title']} at {job['company']}: {result.error}",),
             )
-            if job.get("status") == "queued":
+            # needs_review is a real outcome, not a failure — _external_apply
+            # already set the status and must not be rolled back to discovered.
+            if job.get("status") == "queued" and result.error != "needs_review":
                 conn.execute(
                     "UPDATE jobs SET status='discovered', updated_at=CURRENT_TIMESTAMP WHERE id=?",
                     (job_id,),
@@ -731,7 +757,25 @@ def resume():
 
 @main_bp.route("/resume/compile", methods=["POST"])
 def compile_resume():
-    flash("Resume compilation is not yet implemented.", "warning")
+    from modules.resume.resume_compiler import ResumeCompiler, load_resume
+
+    config = current_app.config["JOB_BOT"]
+    db = get_db()
+    try:
+        pdf = ResumeCompiler(config.get("resume", {})).compile(load_resume())
+        db.execute(
+            "INSERT INTO logs (level, module, message) VALUES ('INFO', 'resume', ?)",
+            (f"Compiled resume: {os.path.basename(pdf)}",),
+        )
+        db.commit()
+        flash(f"Compiled {os.path.basename(pdf)}.", "success")
+    except Exception as exc:
+        db.execute(
+            "INSERT INTO logs (level, module, message) VALUES ('ERROR', 'resume', ?)",
+            (f"Resume compilation failed: {exc}",),
+        )
+        db.commit()
+        flash(f"Resume compilation failed: {exc}", "error")
     return redirect(url_for("main.resume"))
 
 
@@ -751,13 +795,14 @@ def settings():
         cfg.setdefault("microsoft", {})
         cfg.setdefault("browser", {})
         cfg.setdefault("answers", {})
-        cfg.setdefault("ai", {})
+        cfg.setdefault("openrouter", {})
 
-        # AI
-        cfg["ai"]["enabled"] = "ai_enabled" in request.form
+        # AI — one key covers both form answering and resume tailoring
+        cfg["openrouter"]["answer_questions"] = "ai_enabled" in request.form
+        cfg["openrouter"]["tailor_resume"]    = "ai_tailor_resume" in request.form
         ai_key = request.form.get("ai_api_key", "").strip()
         if ai_key:
-            cfg["ai"]["anthropic_api_key"] = ai_key
+            cfg["openrouter"]["api_key"] = ai_key
 
         # Applicant info
         cfg["applicant"]["name"]     = request.form.get("applicant_name", "").strip()

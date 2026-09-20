@@ -1,19 +1,20 @@
 """
-AI-powered form field answerer using the Anthropic API.
+Form field answerer.
 
 answer_question() is called when the static config has no answer for a
 required form field.  It sends the applicant's profile and the specific
-job context to Claude and returns a ready-to-paste string.
+job context to the model and returns a ready-to-paste string.
+
+Goes through modules/ai/ai_client.py (OpenRouter) so the whole project runs
+on one key — config.json -> openrouter.api_key — and one model setting.
 
 Field type behaviour:
-  select   — Claude picks exactly one option from the provided list (verbatim)
-  number   — Claude returns only a number, no other text
-  text / textarea — Claude keeps the answer to 3 sentences or fewer
+  select   — the model picks exactly one option from the provided list (verbatim)
+  number   — the model returns only a number, no other text
+  text / textarea — the model keeps the answer to 3 sentences or fewer
 """
 
-import anthropic
-
-MODEL = "claude-sonnet-4-6"
+from modules.ai.ai_client import AIError, chat
 
 
 def answer_question(
@@ -24,14 +25,10 @@ def answer_question(
     job: dict,
 ) -> str:
     """
-    Ask Claude to answer a single job-application form question.
+    Ask the model to answer a single job-application form question.
 
-    Returns the answer string, or "" if the API call fails or the key is missing.
+    Returns the answer string, or "" if the call fails or no key is set.
     """
-    api_key = (config.get("ai", {}).get("anthropic_api_key") or "").strip()
-    if not api_key:
-        return ""
-
     applicant = config.get("applicant", {})
     answers   = config.get("answers",   {})
 
@@ -67,12 +64,8 @@ Form question: {question_label}
 Only answer the question. Do not explain, qualify, or add commentary."""
 
     try:
-        client  = anthropic.Anthropic(api_key=api_key)
-        message = client.messages.create(
-            model=MODEL,
-            max_tokens=256,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return message.content[0].text.strip()
-    except Exception:
+        # A one-line form answer needs no room to ramble, and a long reply
+        # would not fit the field anyway.
+        return chat(prompt, config, max_tokens=256).strip()
+    except AIError:
         return ""

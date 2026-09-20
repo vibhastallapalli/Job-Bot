@@ -2,9 +2,14 @@
   "secret_key": "change-me-before-production",
   "database_path": "job_bot.db",
   "resume": {
-    "template": "modules/resume/templates/templates_resume.tex",
+    "template": "modules/resume/templates/base.tex",
+    "data": "resume.json",
     "output_dir": "output/resumes",
-    "latex_compiler": "pdflatex"
+    "latex_compiler": "pdflatex",
+    "latex_args": [
+      "--enable-installer"
+    ],
+    "latex_timeout_s": 180
   },
   "job_search": {
     "keywords": [
@@ -44,7 +49,8 @@
   "browser": {
     "headless": true,
     "slow_mo_ms": 50,
-    "timeout_ms": 30000
+    "timeout_ms": 30000,
+    "channel": "chrome"
   },
   "applicant": {
     "name": "Your Name",
@@ -55,7 +61,8 @@
     "website": "",
     "city": "Your City",
     "state": "Your Province/State",
-    "country": "Your Country"
+    "country": "Your Country",
+    "bio": ""
   },
   "microsoft": {
     "client_id": "",
@@ -77,5 +84,14 @@
     "disability_status": "I do not have a disability",
     "education_level": "Bachelor's Degree",
     "experience_level": "Mid-Senior level"
+  },
+  "openrouter": {
+    "api_key": "",
+    "model": "anthropic/claude-haiku-4.5",
+    "tailor_resume": true,
+    "answer_questions": true
+  },
+  "limits": {
+    "daily_cap": 5
   }
 }

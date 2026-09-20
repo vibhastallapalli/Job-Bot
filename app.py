@@ -5,7 +5,7 @@ import sqlite3
 import threading
 
 from flask import Flask
-from web.web_routes import main_bp, _automate_worker, _find_latest_resume, _AUTOMATION_IN_PROGRESS
+from web.web_routes import main_bp, _automate_worker, _AUTOMATION_IN_PROGRESS
 from database.database_db import init_db, close_db, DB_PATH
 
 
@@ -59,11 +59,16 @@ def create_app():
 
 
 def _queue_tick(app):
-    """Scheduler tick: pick the oldest queued job and run auto-apply, enforcing the 12/day cap."""
+    """Scheduler tick: pick the oldest queued job and run auto-apply, enforcing the daily cap."""
     from datetime import date
 
     if _AUTOMATION_IN_PROGRESS:
         return
+
+    # Counts attempts, not successes — a failed apply still consumes a slot.
+    # That is deliberate: the cap is a rate limit against LinkedIn, so a
+    # failure loop must not be free.
+    daily_cap = app.config["JOB_BOT"].get("limits", {}).get("daily_cap", 12)
 
     today = date.today().isoformat()
     conn = sqlite3.connect(DB_PATH)
@@ -71,7 +76,7 @@ def _queue_tick(app):
     try:
         row = conn.execute("SELECT applied FROM daily_stats WHERE date=?", (today,)).fetchone()
         applied_today = row["applied"] if row else 0
-        if applied_today >= 12:
+        if applied_today >= daily_cap:
             return
 
         job = conn.execute(
@@ -83,8 +88,6 @@ def _queue_tick(app):
         with app.app_context():
             config = app.config["JOB_BOT"]
 
-        resume_path = _find_latest_resume(config)
-
         conn.execute(
             "INSERT INTO daily_stats (date, applied) VALUES (?, 1) "
             "ON CONFLICT(date) DO UPDATE SET applied = applied + 1",
@@ -95,7 +98,7 @@ def _queue_tick(app):
         _AUTOMATION_IN_PROGRESS.add(job["id"])
         t = threading.Thread(
             target=_automate_worker,
-            args=(config, dict(job), resume_path),
+            args=(config, dict(job)),
             daemon=True,
         )
         t.start()

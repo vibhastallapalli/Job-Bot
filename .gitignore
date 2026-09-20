@@ -14,3 +14,4 @@ output/
 venv/
 config.json
 linkedin_state.json
+resume.json

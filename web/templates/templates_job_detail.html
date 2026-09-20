@@ -143,10 +143,15 @@
       <input type="hidden" name="next" value="{{ url_for('main.job_detail', job_id=job.id) }}" />
       <button class="btn btn--success" type="submit">Mark as applied</button>
     </form>
-    {% if job.easy_apply and job.status not in ('applied', 'interview') %}
+    {% if job.apply_url %}
+    <a href="{{ job.apply_url }}" target="_blank" rel="noopener" class="btn btn--accent">
+      Open application form &#8599;
+    </a>
+    {% endif %}
+    {% if job.status not in ('applied', 'interview') %}
     <form method="POST" action="{{ url_for('main.automate_job', job_id=job.id) }}" class="inline-form">
       <button class="btn btn--accent" type="submit"
-              onclick="return confirm('Start Easy Apply automation for this job?')">
+              onclick="return confirm({% if job.easy_apply %}'Start Easy Apply automation for this job? It will be submitted automatically.'{% else %}'Open the external application and fill it in? Nothing is submitted \u2014 the job is parked in Needs review for you to check.'{% endif %})">
         &#9654; Auto Apply
       </button>
     </form>

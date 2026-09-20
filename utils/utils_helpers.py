@@ -49,3 +49,27 @@ def slugify(text: str) -> str:
 def ensure_dir(path: str) -> str:
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def launch_chromium(pw, browser_cfg: dict, *, headless: bool, slow_mo: int):
+    """
+    Launch Chromium for scraping/applying.
+
+    Set browser.channel to "chrome" in config.json to drive the real installed
+    Chrome instead of Playwright's bundled Chromium. Google refuses OAuth
+    ("Sign in with Google") in the bundled build, so the real channel is what
+    makes SSO login work. Falls back to bundled Chromium if that channel isn't
+    installed, so this can't break a machine without Chrome.
+    """
+    kwargs = {
+        "headless": headless,
+        "slow_mo": slow_mo,
+        "args": ["--disable-blink-features=AutomationControlled"],
+    }
+    channel = (browser_cfg or {}).get("channel") or ""
+    if channel:
+        try:
+            return pw.chromium.launch(channel=channel, **kwargs)
+        except Exception:
+            pass   # channel not installed on this machine
+    return pw.chromium.launch(**kwargs)

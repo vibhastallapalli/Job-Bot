@@ -62,6 +62,10 @@
        class="filter-tab{% if status == 'queued' %} active{% endif %}">
       Queued <span class="filter-tab__count">{{ counts.queued }}</span>
     </a>
+    <a href="{{ url_for('main.jobs') }}?status=needs_review"
+       class="filter-tab{% if status == 'needs_review' %} active{% endif %}">
+      Needs review <span class="filter-tab__count">{{ counts.needs_review }}</span>
+    </a>
     <a href="{{ url_for('main.jobs') }}?status=applied"
        class="filter-tab{% if status == 'applied' %} active{% endif %}">
       Applied <span class="filter-tab__count">{{ counts.applied }}</span>
@@ -79,6 +83,16 @@
     <form method="POST" action="{{ url_for('main.queue_jobs') }}" id="queue-form">
       <button class="btn btn--accent btn--sm" type="submit" id="queue-btn" disabled>
         Queue selected (<span id="queue-count">0</span>)
+      </button>
+    </form>
+    <form method="POST" action="{{ url_for('main.queue_jobs') }}" class="inline-form"
+          onsubmit="return confirm('Queue all {{ queueable_count }} job(s) for auto-apply?')">
+      <input type="hidden" name="all" value="1">
+      <input type="hidden" name="status" value="{{ status }}">
+      <button class="btn btn--accent btn--sm" type="submit"
+              title="Queue every job in this filter — the scheduler works through them one at a time"
+              {% if not queueable_count %}disabled{% endif %}>
+        Queue all ({{ queueable_count }})
       </button>
     </form>
     <form method="POST" action="{{ url_for('main.scrape_jobs') }}" class="inline-form"

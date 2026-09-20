@@ -16,7 +16,7 @@ sys.path.insert(0, ROOT)
 
 from playwright.sync_api import sync_playwright
 
-from utils.utils_helpers import load_config
+from utils.utils_helpers import load_config, launch_chromium
 from database.database_db import DB_PATH, init_db
 from modules.jobs.jobs_linkedin import LinkedInScraper, _db_log
 
@@ -27,10 +27,8 @@ def do_manual_login(config: dict) -> None:
     state_file = os.path.join(ROOT, li.get("state_file", "linkedin_state.json"))
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            headless=False,
-            slow_mo=50,
-            args=["--disable-blink-features=AutomationControlled"],
+        browser = launch_chromium(
+            pw, config.get("browser", {}), headless=False, slow_mo=50
         )
         ctx = browser.new_context(
             viewport={"width": 1280, "height": 800},

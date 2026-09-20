@@ -42,6 +42,8 @@ from playwright.sync_api import (
     TimeoutError as PlaywrightTimeout,
 )
 
+from utils.utils_helpers import launch_chromium
+
 logger = logging.getLogger(__name__)
 
 # ── Selector constants ─────────────────────────────────────────────────────
@@ -59,7 +61,14 @@ _MODAL = ".artdeco-modal__content"
 
 # Resume section detection
 _RESUME_SECTION_HEADERS = ["resume", "cv", "upload resume", "upload your resume"]
-_RESUME_FILE_INPUT      = f"{_MODAL} input[type='file']"
+
+# External (offsite) application hosts we know how to fill. Anything else is
+# left alone — a half-filled Workday wizard is worse than an untouched one.
+_ATS_HOSTS = {
+    "greenhouse.io": "greenhouse",
+    "lever.co":      "lever",
+    "ashbyhq.com":   "ashby",
+}
 
 # Footer buttons  (action-bar inside the modal)
 _NEXT_ARIA    = ["Continue to next step", "Next"]
@@ -111,6 +120,14 @@ class ApplicationBot:
         self._answers   = config.get("answers", {})
         self._li        = config.get("linkedin", {})
 
+        # CSS prefix every field query is scoped to: the Easy Apply modal by
+        # default, the <form> element when we are on an external ATS page.
+        self._scope   = _MODAL
+        self._popups: list = []
+        # How long an external form stays open for you to review and submit
+        # before the worker gives up and closes it (headed runs only).
+        self._review_timeout = self._browser.get("review_timeout_s", 300)
+
         self.headless = self._browser.get("headless", True)
         self.slow_mo  = self._browser.get("slow_mo_ms", 50)
         self.timeout  = self._browser.get("timeout_ms", 30000)
@@ -121,6 +138,10 @@ class ApplicationBot:
         self._state_file    = os.path.join(_root, self._li.get("state_file", "linkedin_state.json"))
         self._screenshot_dir = os.path.join(_root, "output", "screenshots")
         os.makedirs(self._screenshot_dir, exist_ok=True)
+
+    @property
+    def _file_input(self) -> str:
+        return f"{self._scope} input[type='file']"
 
     # ── Public API ─────────────────────────────────────────────────────────
 
@@ -144,18 +165,18 @@ class ApplicationBot:
         self._current_job = dict(job)
 
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(
-                headless=self.headless,
-                slow_mo=self.slow_mo,
-                args=["--disable-blink-features=AutomationControlled"],
+            browser = launch_chromium(
+                pw, self._browser, headless=self.headless, slow_mo=self.slow_mo
             )
             ctx  = self._build_context(browser)
             page = ctx.new_page()
             page.add_init_script(
                 "Object.defineProperty(navigator,'webdriver',{get:()=>undefined})"
             )
-            # Intercept new popups/tabs and close them — Easy Apply stays in-page
-            ctx.on("page", lambda p: p.close())
+            # An offsite "Apply" opens a new tab, so popups are captured
+            # rather than closed; the Easy Apply branch discards them below.
+            self._popups = []
+            ctx.on("page", self._popups.append)
 
             try:
                 self._ensure_logged_in(page, ctx, db_conn)
@@ -175,13 +196,22 @@ class ApplicationBot:
                     return result
 
                 # Open the Easy Apply modal
-                if not self._open_modal(page):
-                    result.notes = "Easy Apply button not found or not clickable"
+                opened = self._open_modal(page)
+
+                if opened == "none":
+                    result.notes = "Apply button not found or not clickable"
                     result.error = "no_button"
                     result.screenshot_path = self._screenshot(page, f"no_btn_{job_id}")
                     _db_log(db_conn, "WARNING", "automation",
-                            f"No Easy Apply button: {title} @ {company}")
+                            f"No apply button: {title} @ {company}")
                     return result
+
+                if opened == "clicked":
+                    # Offsite application — the click opened an ATS page.
+                    return self._external_apply(page, ctx, job, resume_path,
+                                                db_conn, result)
+
+                self._close_popups()
 
                 # Work through all modal steps
                 steps, outcome = self._fill_form(page, resume_path, db_conn)
@@ -219,6 +249,118 @@ class ApplicationBot:
                 browser.close()
 
         return result
+
+    # ── External (offsite) applications ───────────────────────────────────
+
+    def _external_apply(self, page, ctx, job: dict, resume_path, db_conn,
+                        result: "ApplyResult") -> "ApplyResult":
+        """Fill an offsite ATS application and stop before submitting.
+
+        Never clicks submit: the generic filler is far less predictable than
+        the Easy Apply path, and a wrong answer sent to a real employer
+        cannot be withdrawn. The job lands in "needs_review" instead.
+        """
+        job_id  = job["id"]
+        title   = job.get("title",   "Unknown")
+        company = job.get("company", "Unknown")
+
+        target = self._landing_page(page, ctx)
+        if target is None:
+            result.error = "no_external_page"
+            result.notes = "Apply button clicked but no application page opened"
+            result.screenshot_path = self._screenshot(page, f"noext_{job_id}")
+            _db_log(db_conn, "WARNING", "automation",
+                    f"No application page opened: {title} @ {company}")
+            return result
+
+        try:
+            target.wait_for_load_state("domcontentloaded", timeout=self.timeout)
+        except PlaywrightTimeout:
+            pass
+        _jitter(1.5, 2.5)
+
+        apply_url = target.url
+        db_conn.execute("UPDATE jobs SET apply_url=? WHERE id=?", (apply_url, job_id))
+        db_conn.commit()
+
+        ats = _ats_for(apply_url)
+        if not ats:
+            result.error = "unsupported_ats"
+            result.notes = f"Unsupported application host: {apply_url}"
+            result.screenshot_path = self._screenshot(page, f"unsupported_{job_id}")
+            _db_log(db_conn, "WARNING", "automation",
+                    f"Unsupported ATS for {title} @ {company}: {apply_url}")
+            return result
+
+        # Field queries now target the ATS form, not the LinkedIn modal.
+        self._scope = "form"
+        try:
+            self._dismiss_modals(target)
+            unanswered = self._fill_current_step(target, resume_path)
+            _jitter(0.5, 1)
+
+            shot = self._screenshot(target, f"review_{job_id}", full_page=True)
+            note = f"{ats}: filled, awaiting your review — {apply_url}"
+            if unanswered:
+                note += f" (unanswered: {', '.join(unanswered[:3])})"
+
+            db_conn.execute(
+                "UPDATE jobs SET status='needs_review', notes=?, "
+                "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (note, job_id),
+            )
+            db_conn.commit()
+            _db_log(db_conn, "INFO", "automation",
+                    f"External form filled, needs review: {title} @ {company} ({ats})")
+
+            result.notes           = note
+            result.error           = "needs_review"
+            result.screenshot_path = shot
+
+            # Headed run: leave the form up so you can check it and submit.
+            if not self.headless:
+                self._await_review(target)
+        finally:
+            self._scope = _MODAL
+
+        return result
+
+    def _landing_page(self, page: Page, ctx: BrowserContext, timeout_s: int = 20):
+        """Return the offsite page the apply button led to, popup or same-tab."""
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            for p in list(ctx.pages):
+                try:
+                    if p is page or p.is_closed():
+                        continue
+                    if p.url.startswith("http") and "linkedin.com" not in p.url:
+                        p.bring_to_front()
+                        return p
+                except Exception:
+                    continue
+            try:
+                if page.url.startswith("http") and "linkedin.com" not in page.url:
+                    return page
+            except Exception:
+                pass
+            time.sleep(0.5)
+        return None
+
+    def _await_review(self, target: Page) -> None:
+        """Block until you close the form tab, or the review window expires."""
+        deadline = time.time() + self._review_timeout
+        while time.time() < deadline:
+            if target.is_closed():
+                return
+            time.sleep(1)
+
+    def _close_popups(self) -> None:
+        for p in self._popups:
+            try:
+                p.close()
+            except Exception:
+                pass
+        self._popups = []
 
     # ── Auth (mirrors modules/jobs/linkedin.py) ────────────────────────────
 
@@ -289,11 +431,16 @@ class ApplicationBot:
 
     # ── Modal opening ──────────────────────────────────────────────────────
 
-    def _open_modal(self, page: Page) -> bool:
-        """Click the Easy Apply button and wait for the modal to appear."""
+    def _open_modal(self, page: Page) -> str:
+        """Click the apply button and wait for the Easy Apply modal.
+
+        Returns "modal" if the modal opened, "clicked" if the button was
+        pressed but no modal followed (an offsite apply — the click has
+        already sent us somewhere), or "none" if there was no button at all.
+        """
         btn = _find_visible(page, _EASY_APPLY_OPEN)
         if not btn:
-            return False
+            return "none"
         btn.scroll_into_view_if_needed()
         _jitter(0.5, 1)
         btn.click()
@@ -304,9 +451,9 @@ class ApplicationBot:
                 timeout=10_000,
             )
             _jitter(1, 1.5)
-            return True
+            return "modal"
         except PlaywrightTimeout:
-            return False
+            return "clicked"
 
     def _already_applied(self, page: Page) -> bool:
         for sel in _ALREADY_APPLIED_SELS:
@@ -404,12 +551,13 @@ class ApplicationBot:
 
     def _is_resume_step(self, page: Page) -> bool:
         try:
-            headers = page.query_selector_all(f"{_MODAL} h3, {_MODAL} h2, {_MODAL} legend")
+            headers = page.query_selector_all(
+                f"{self._scope} h3, {self._scope} h2, {self._scope} legend")
             for h in headers:
                 if h.inner_text().strip().lower() in _RESUME_SECTION_HEADERS:
                     return True
             # Also check for file inputs or resume picker
-            if page.query_selector(f"{_RESUME_FILE_INPUT}, .jobs-resume-picker"):
+            if page.query_selector(f"{self._file_input}, .jobs-resume-picker"):
                 return True
         except Exception:
             pass
@@ -420,7 +568,7 @@ class ApplicationBot:
         if resume_path and os.path.exists(resume_path):
             # 1) Look for a visible file input directly
             try:
-                page.set_input_files(_RESUME_FILE_INPUT, resume_path)
+                page.set_input_files(self._file_input, resume_path)
                 _jitter(1.5, 2.5)
                 return
             except Exception:
@@ -435,7 +583,7 @@ class ApplicationBot:
                     if trigger.count() > 0 and trigger.is_visible():
                         trigger.click()
                         _jitter(0.8, 1.5)
-                        page.set_input_files(_RESUME_FILE_INPUT, resume_path)
+                        page.set_input_files(self._file_input, resume_path)
                         _jitter(1.5, 2.5)
                         return
                 except Exception:
@@ -445,7 +593,7 @@ class ApplicationBot:
         try:
             picker_radios = page.query_selector_all(
                 ".jobs-resume-picker input[type='radio'], "
-                f"{_MODAL} .artdeco-card input[type='radio']"
+                f"{self._scope} .artdeco-card input[type='radio']"
             )
             if picker_radios:
                 if not picker_radios[0].is_checked():
@@ -457,10 +605,11 @@ class ApplicationBot:
         """Fill text / number / email / tel inputs that are empty or need our value.
         Returns labels of required fields left unanswered."""
         unanswered: list[str] = []
+        _s = self._scope
         selectors   = (
-            f"{_MODAL} input[type='text'], {_MODAL} input[type='number'], "
-            f"{_MODAL} input[type='email'], {_MODAL} input[type='tel'], "
-            f"{_MODAL} input:not([type]):not([hidden])"
+            f"{_s} input[type='text'], {_s} input[type='number'], "
+            f"{_s} input[type='email'], {_s} input[type='tel'], "
+            f"{_s} input:not([type]):not([hidden])"
         )
         try:
             inputs = page.query_selector_all(selectors)
@@ -497,7 +646,7 @@ class ApplicationBot:
     def _fill_selects(self, page: Page) -> None:
         """Select the best option in every visible <select> element."""
         try:
-            selects = page.query_selector_all(f"{_MODAL} select")
+            selects = page.query_selector_all(f"{self._scope} select")
         except Exception:
             return
 
@@ -520,7 +669,7 @@ class ApplicationBot:
     def _fill_radios(self, page: Page) -> None:
         """Handle radio-button groups (Yes/No questions, EEO fields, etc.)."""
         try:
-            fieldsets = page.query_selector_all(f"{_MODAL} fieldset")
+            fieldsets = page.query_selector_all(f"{self._scope} fieldset")
         except Exception:
             return
 
@@ -561,7 +710,7 @@ class ApplicationBot:
         Returns labels of required fields left unanswered."""
         unanswered: list[str] = []
         try:
-            textareas = page.query_selector_all(f"{_MODAL} textarea")
+            textareas = page.query_selector_all(f"{self._scope} textarea")
         except Exception:
             return unanswered
 
@@ -963,12 +1112,12 @@ class ApplicationBot:
         except Exception:
             pass
 
-    def _screenshot(self, page: Page, name: str) -> str:
+    def _screenshot(self, page: Page, name: str, full_page: bool = False) -> str:
         """Save a screenshot and return its path."""
         ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
         path = os.path.join(self._screenshot_dir, f"{name}_{ts}.png")
         try:
-            page.screenshot(path=path, full_page=False)
+            page.screenshot(path=path, full_page=full_page)
         except Exception as exc:
             logger.warning("Screenshot failed: %s", exc)
             return ""
@@ -989,9 +1138,18 @@ def _is_required(el) -> bool:
     return False
 
 
+def _ats_for(url: str) -> str | None:
+    """Return the ATS name for an application URL, or None if unsupported."""
+    host = (url.split("/")[2] if url.count("/") >= 2 else "").lower()
+    for domain, name in _ATS_HOSTS.items():
+        if host == domain or host.endswith("." + domain):
+            return name
+    return None
+
+
 def _ai_enabled(config: dict) -> bool:
-    ai = config.get("ai", {})
-    return bool(ai.get("enabled")) and bool((ai.get("anthropic_api_key") or "").strip())
+    orc = config.get("openrouter", {})
+    return bool((orc.get("api_key") or "").strip()) and bool(orc.get("answer_questions", True))
 
 
 def _try_ai_answer(
