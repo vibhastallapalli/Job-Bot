@@ -1,5 +1,7 @@
+import hmac
 import os
 import re
+import secrets
 import threading
 import sqlite3
 
@@ -1049,41 +1051,185 @@ def api_stats():
 # you browse normally. Cards give title/company/location; opening a job sends
 # a second payload with description/applicants/apply_url. Both hit this route,
 # so every field is optional and COALESCE keeps the richer value.
+#
+# updated_at is deliberately NOT bumped here: it means "JobBot workflow state
+# changed", and the queue scheduler (app.py) pops queued jobs by it while the
+# detail timeline reads it as the applied/interview date. Passive capture is
+# not a state change, so re-seeing a card must not touch it.
 _LI_JOB_URL = re.compile(r"^https://www\.linkedin\.com/jobs/view/\d+/$")
+
+# The extension chunks to this size and retries until it gets a 200, so an
+# oversized batch is a client bug. Rejecting it keeps the contract the retry
+# loop depends on: a 200 means every submitted job was processed.
+_MAX_BATCH = 200
+
+
+# ── The localhost trust boundary ───────────────────────────────────────────
+# Binding to 127.0.0.1 keeps the network out. It does not keep the *browser*
+# out: any page you visit can POST to 127.0.0.1 from your own machine, and
+# CORS only stops the attacker reading the reply — the write still lands. So
+# an ingest request has to prove three things:
+#   * its Host is loopback, which is what stops a hostile name resolving to
+#     127.0.0.1 (DNS rebinding) from reaching this route;
+#   * its Origin is not a web page — the extension sends none, or its own
+#     chrome-extension:// origin;
+#   * it carries the shared token, which is served over a route whose reply no
+#     web page can read, because JobBot never sends a CORS header. The
+#     extension reads it because host_permissions exempt it from CORS.
+# Requiring application/json does the rest: a cross-site fetch with that
+# content type must preflight, and there is no OPTIONS handler to satisfy it.
+#
+# This is a boundary against other pages in your browser, and nothing more.
+# Malware already running as you reads the token file and walks straight
+# through it, and so would anything that can read this repository.
+_TOKEN_ENV = "JOB_BOT_INGEST_TOKEN"
+_TOKEN_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           ".jobbot_ingest_token")
+_LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]"}
+_EXT_ORIGINS = ("chrome-extension://", "moz-extension://", "safari-web-extension://")
+
+
+def _ingest_token():
+    """The shared secret: from the environment, else a 0600 file made on first use."""
+    env = os.environ.get(_TOKEN_ENV)
+    if env:
+        return env
+    try:
+        with open(_TOKEN_FILE) as fh:
+            token = fh.read().strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    fd = os.open(_TOKEN_FILE, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(token)
+    return token
+
+
+def _reject_foreign_caller():
+    """A (body, status) tuple if this request is not the local extension, else None."""
+    if request.host.split(":")[0] not in _LOOPBACK:
+        return jsonify({"error": "ingest is loopback-only"}), 403
+    origin = request.headers.get("Origin")
+    if origin and not origin.startswith(_EXT_ORIGINS):
+        return jsonify({"error": "cross-origin ingest is refused"}), 403
+    return None
+
+
+@main_bp.route("/api/ingest/token", methods=["GET"])
+def ingest_token():
+    """
+    Hands the extension its token. Deliberately without any CORS header: a web
+    page may send this request but can never read the answer, while the
+    extension reads it fine. That asymmetry is the whole bootstrap — it saves
+    copying a secret by hand, and gives a hostile page nothing.
+    """
+    return _reject_foreign_caller() or jsonify({"token": _ingest_token()})
+
+
+# ── Payload schema ─────────────────────────────────────────────────────────
+# Every field the extension may send, and the length kept for it. Anything
+# else in a job object is ignored — a newer extension adding a field must not
+# silently wipe out capture — but anything listed here with the wrong type
+# skips the whole job instead of being coerced. str({"a": 1}) is not a title,
+# and a half-written row is worse than a visible `skipped` count.
+_TEXT_LIMITS = {"url": 300, "title": 300, "company": 200, "location": 200,
+                "description": 20000, "apply_url": 1000}
+_MAX_APPLICANTS = 1_000_000
+# apply_url is rendered into an href on the job detail page, so a javascript:
+# or data: scheme here is script execution in JobBot's own origin later on.
+_SAFE_SCHEMES = ("http://", "https://")
+
+
+def _identity(val):
+    """
+    First meaningful segment of a name, normalised for comparison, so that
+    "AMD · 10,001+ employees", "AMD\nFollow" and " amd " all reduce to "amd".
+    """
+    if not val:
+        return ""
+    head = re.split(r"[·•\n]", val, maxsplit=1)[0]
+    return " ".join(head.split()).casefold()
 
 
 def _clean(val, limit=500):
     if val is None:
         return None
-    val = str(val).strip()
-    return val[:limit] or None
+    return val.strip()[:limit] or None
+
+
+def _validated(raw):
+    """One job as it may be stored, or None if the client sent something it shouldn't."""
+    if not isinstance(raw, dict):
+        return None
+    for key in _TEXT_LIMITS:
+        if raw.get(key) is not None and not isinstance(raw[key], str):
+            return None
+
+    url = _clean(raw.get("url"), _TEXT_LIMITS["url"])
+    if not url or not _LI_JOB_URL.match(url):
+        return None
+
+    apply_url = _clean(raw.get("apply_url"), _TEXT_LIMITS["apply_url"])
+    if apply_url and not apply_url.lower().startswith(_SAFE_SCHEMES):
+        return None
+
+    count = raw.get("applicant_count")
+    # bool is an int in Python, and True is not an applicant count.
+    if count is not None and (isinstance(count, bool) or not isinstance(count, int)
+                              or not 0 <= count <= _MAX_APPLICANTS):
+        return None
+
+    easy = raw.get("easy_apply")
+    if easy is not None and not isinstance(easy, bool):
+        return None
+
+    company = _clean(raw.get("company"), _TEXT_LIMITS["company"])
+    location = _clean(raw.get("location"), _TEXT_LIMITS["location"])
+    # A company name is not a location. LinkedIn renders both in one strip, so
+    # a client that picks the wrong segment would otherwise overwrite a good
+    # location with "AMD". Degrade to None and let COALESCE keep what is
+    # already stored. ponytail: compares within the payload only — a client
+    # that sends a bad location and no company slips through.
+    if location and _identity(location) == _identity(company):
+        location = None
+
+    return (url, _clean(raw.get("title"), _TEXT_LIMITS["title"]), company, location,
+            _clean(raw.get("description"), _TEXT_LIMITS["description"]),
+            count, None if easy is None else int(easy), apply_url)
 
 
 @main_bp.route("/api/ingest/linkedin", methods=["POST"])
 def ingest_linkedin():
-    payload = request.get_json(silent=True) or {}
-    jobs = payload.get("jobs")
-    if not isinstance(jobs, list):
+    denied = _reject_foreign_caller()
+    if denied:
+        return denied
+    if not hmac.compare_digest(request.headers.get("X-JobBot-Token", ""), _ingest_token()):
+        return jsonify({"error": "bad or missing X-JobBot-Token"}), 401
+    if not request.is_json:
+        return jsonify({"error": "expected Content-Type: application/json"}), 415
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
         return jsonify({"error": "expected {'jobs': [...]}"}), 400
+    jobs = payload["jobs"]
+    if len(jobs) > _MAX_BATCH:
+        return jsonify({"error": f"batch of {len(jobs)} exceeds the {_MAX_BATCH} limit"}), 413
 
     db = get_db()
     saved = skipped = 0
-    for raw in jobs[:200]:          # ponytail: hard cap, paginate if a batch ever hits it
-        if not isinstance(raw, dict):
+    for raw in jobs:
+        row = _validated(raw)
+        if row is None:
             skipped += 1
             continue
-        url = _clean(raw.get("url"))
-        if not url or not _LI_JOB_URL.match(url):
-            skipped += 1
-            continue
-
-        try:
-            applicants = int(raw["applicant_count"]) if raw.get("applicant_count") is not None else None
-        except (TypeError, ValueError):
-            applicants = None
-        easy = raw.get("easy_apply")
-        easy = int(bool(easy)) if easy is not None else None
-
+        # status is a literal here and absent from the UPDATE on purpose: a
+        # captured job lands as 'discovered', and nothing the extension sends
+        # can move it to 'queued' — the only status the auto-apply scheduler
+        # in app.py picks up. Passive capture can never start a Playwright
+        # session, however the payload is crafted.
         db.execute(
             """INSERT INTO jobs
                    (url, title, company, location, source, status,
@@ -1096,16 +1242,14 @@ def ingest_linkedin():
                    description     = COALESCE(excluded.description,     jobs.description),
                    applicant_count = COALESCE(excluded.applicant_count, jobs.applicant_count),
                    easy_apply      = COALESCE(excluded.easy_apply,      jobs.easy_apply),
-                   apply_url       = COALESCE(excluded.apply_url,       jobs.apply_url),
-                   updated_at      = CURRENT_TIMESTAMP""",
-            (url, _clean(raw.get("title"), 300), _clean(raw.get("company"), 200),
-             _clean(raw.get("location"), 200), _clean(raw.get("description"), 20000),
-             applicants, easy, _clean(raw.get("apply_url"), 1000)),
+                   apply_url       = COALESCE(excluded.apply_url,       jobs.apply_url)""",
+            row,
         )
         saved += 1
 
     db.commit()
-    return jsonify({"saved": saved, "skipped": skipped,
+    # saved + skipped == received is the whole contract: nothing was dropped.
+    return jsonify({"received": len(jobs), "saved": saved, "skipped": skipped,
                     "total": db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]})
 
 

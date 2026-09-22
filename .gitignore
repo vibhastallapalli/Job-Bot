@@ -15,3 +15,5 @@ venv/
 config.json
 linkedin_state.json
 resume.json
+
+.jobbot_ingest_token

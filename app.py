@@ -18,6 +18,11 @@ def create_app():
 
     app.secret_key = app.config["JOB_BOT"].get("secret_key", "dev-secret-change-me")
 
+    # An ingest batch is at most 200 jobs of 20k description each. Nothing
+    # legitimate is bigger, and a cap means a hostile local page cannot make
+    # Flask buffer hundreds of megabytes before the route ever rejects it.
+    app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+
     init_db()
     app.teardown_appcontext(close_db)
     app.register_blueprint(main_bp)
@@ -126,7 +131,16 @@ def _start_scheduler(app):
 
 if __name__ == "__main__":
     app = create_app()
+    server = app.config["JOB_BOT"].get("server", {})
+    host = server.get("host", "127.0.0.1")
+    port = int(server.get("port", 5000))
+    # Loopback only, never 0.0.0.0. The ingest route writes to the database
+    # and holds a token that is only a barrier inside this browser; exposing
+    # it to the LAN would make it a barrier against nothing. Refuse to start
+    # rather than silently bind wide.
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(f"refusing to bind JobBot to {host!r}: loopback only")
     # The Store build of Python serves its stdlib from a virtual filesystem
     # whose stat results keep shifting, which the reloader reads as constant
     # edits and restarts on forever. Watch our own files only.
-    app.run(debug=True, port=5000, exclude_patterns=["*WindowsApps*"])
+    app.run(debug=True, host=host, port=port, exclude_patterns=["*WindowsApps*"])

@@ -1,15 +1,26 @@
 <!DOCTYPE html>
 <meta charset="utf-8">
 <style>
-  body { width: 220px; font: 13px system-ui, sans-serif; margin: 12px; }
+  body { width: 240px; font: 13px system-ui, sans-serif; margin: 12px; }
   h1 { font-size: 14px; margin: 0 0 10px; }
-  label { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  label { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .state { font-weight: 600; margin: 0 0 10px 24px; }
+  .on { color: #0a7d32; }
+  .off { color: #666; }
   .stat { color: #555; }
+  .warn { color: #a65200; }
   .err { color: #b00; margin-top: 8px; word-break: break-word; }
+  .note { color: #777; margin-top: 10px; font-size: 11px; line-height: 1.4; }
 </style>
 <h1>JobBot Capture</h1>
-<label><input type="checkbox" id="enabled"> Capture on</label>
-<div class="stat"><b id="sent">0</b> sent this install</div>
+<label><input type="checkbox" id="enabled"> Capture</label>
+<div class="state" id="state">OFF</div>
+<div class="stat"><b id="sent">0</b> sent this session</div>
 <div class="stat"><b id="total">—</b> jobs in JobBot</div>
+<div class="stat"><b id="queued">0</b> waiting to send</div>
+<div class="stat warn" id="failedLine"><b id="failed">0</b> failed deliveries</div>
+<div class="stat warn" id="droppedLine"><b id="dropped">0</b> dropped (queue full)</div>
 <div class="err" id="err"></div>
+<div class="note">Capture turns itself off when the browser restarts. It only
+  reads pages you open yourself and sends them to JobBot on 127.0.0.1.</div>
 <script src="popup.js"></script>
