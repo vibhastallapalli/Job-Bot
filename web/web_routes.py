@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 import sqlite3
 
@@ -1040,6 +1041,72 @@ def api_stats():
     offers     = db.execute("SELECT COUNT(*) FROM jobs WHERE status='offer'").fetchone()[0]
     rate       = round((interviews + offers) / applied * 100) if applied else 0
     return jsonify({"total": total, "applied": applied, "success_rate": rate})
+
+
+# ── Extension ingest ────────────────────────────────────
+
+# The Chrome extension POSTs whatever LinkedIn loaded into the browser while
+# you browse normally. Cards give title/company/location; opening a job sends
+# a second payload with description/applicants/apply_url. Both hit this route,
+# so every field is optional and COALESCE keeps the richer value.
+_LI_JOB_URL = re.compile(r"^https://www\.linkedin\.com/jobs/view/\d+/$")
+
+
+def _clean(val, limit=500):
+    if val is None:
+        return None
+    val = str(val).strip()
+    return val[:limit] or None
+
+
+@main_bp.route("/api/ingest/linkedin", methods=["POST"])
+def ingest_linkedin():
+    payload = request.get_json(silent=True) or {}
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list):
+        return jsonify({"error": "expected {'jobs': [...]}"}), 400
+
+    db = get_db()
+    saved = skipped = 0
+    for raw in jobs[:200]:          # ponytail: hard cap, paginate if a batch ever hits it
+        if not isinstance(raw, dict):
+            skipped += 1
+            continue
+        url = _clean(raw.get("url"))
+        if not url or not _LI_JOB_URL.match(url):
+            skipped += 1
+            continue
+
+        try:
+            applicants = int(raw["applicant_count"]) if raw.get("applicant_count") is not None else None
+        except (TypeError, ValueError):
+            applicants = None
+        easy = raw.get("easy_apply")
+        easy = int(bool(easy)) if easy is not None else None
+
+        db.execute(
+            """INSERT INTO jobs
+                   (url, title, company, location, source, status,
+                    description, applicant_count, easy_apply, apply_url)
+               VALUES (?, ?, ?, ?, 'linkedin', 'discovered', ?, ?, ?, ?)
+               ON CONFLICT(url) DO UPDATE SET
+                   title           = COALESCE(excluded.title,           jobs.title),
+                   company         = COALESCE(excluded.company,         jobs.company),
+                   location        = COALESCE(excluded.location,        jobs.location),
+                   description     = COALESCE(excluded.description,     jobs.description),
+                   applicant_count = COALESCE(excluded.applicant_count, jobs.applicant_count),
+                   easy_apply      = COALESCE(excluded.easy_apply,      jobs.easy_apply),
+                   apply_url       = COALESCE(excluded.apply_url,       jobs.apply_url),
+                   updated_at      = CURRENT_TIMESTAMP""",
+            (url, _clean(raw.get("title"), 300), _clean(raw.get("company"), 200),
+             _clean(raw.get("location"), 200), _clean(raw.get("description"), 20000),
+             applicants, easy, _clean(raw.get("apply_url"), 1000)),
+        )
+        saved += 1
+
+    db.commit()
+    return jsonify({"saved": saved, "skipped": skipped,
+                    "total": db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]})
 
 
 # ── Demo seed ──────────────────────────────────────────────────────────────

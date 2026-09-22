@@ -166,8 +166,6 @@ class LinkedInScraper:
         br = config.get("browser", {})
         js = config.get("job_search", {})
 
-        self.email    = li.get("email", "")
-        self.password = li.get("password", "")
         self.max_pages       = int(li.get("max_pages", 3))
         self.applicant_filter = li.get("applicant_filter", "no_filter")
         self.date_posted     = li.get("date_posted", "past_week")
@@ -331,7 +329,7 @@ class LinkedInScraper:
         automatically.  Waits up to 5 minutes before giving up.
         """
         _db_log(db_conn, "INFO", "linkedin",
-                "First-time login: browser opened. Sign in to LinkedIn, then scraping starts automatically.")
+                "Browser opened. Sign in to LinkedIn, then scraping starts automatically.")
 
         page.goto(f"{self.BASE_URL}/login", wait_until="domcontentloaded")
 
@@ -389,65 +387,39 @@ class LinkedInScraper:
     def _ensure_logged_in(self, page: Page, ctx: BrowserContext, db_conn) -> None:
         try:
             page.goto(f"{self.BASE_URL}/feed/",
-                      wait_until="domcontentloaded", timeout=15000)
+                      wait_until="domcontentloaded", timeout=self.timeout)
             _jitter(1, 2)
-        except Exception:
-            pass
+        except PlaywrightTimeout:
+            # A slow feed is not a dead session. Calling it one throws away a
+            # working cookie and forces a fresh sign-in, which is what makes
+            # LinkedIn start demanding security checks in the first place.
+            raise RuntimeError(
+                "LinkedIn did not finish loading. Check your connection and run again."
+            )
 
         if "/feed" in page.url or "/home" in page.url:
             _db_log(db_conn, "INFO", "linkedin", "Reusing saved LinkedIn session")
             return
 
-        # Need to log in
-        if not self.email or not self.password:
-            raise RuntimeError(
-                "LinkedIn credentials missing. "
-                "Add linkedin.email and linkedin.password to config.json."
-            )
-        self._login(page)
-        ctx.storage_state(path=self._state_file)
-        _db_log(db_conn, "INFO", "linkedin",
-                "Logged in to LinkedIn; session saved to linkedin_state.json")
+        # Off the feed: the session died, or LinkedIn is holding the account at
+        # a security checkpoint. Filling in credentials clears neither — the
+        # login page just bounces back with no #username to type into. A human
+        # has to do it once, so give them the window if there is one.
+        if not self.headless:
+            self._manual_login(page, ctx, db_conn)
+            return
 
-    def _login(self, page: Page) -> None:
-        page.goto(f"{self.BASE_URL}/login", wait_until="domcontentloaded")
-        _jitter(0.8, 1.5)
-
-        page.fill("#username", self.email)
-        _jitter(0.4, 0.8)
-        page.fill("#password", self.password)
-        _jitter(0.3, 0.6)
-        page.click("button[type=submit]")
-
-        # Wait for feed, checkpoint, or the post-submit redirect
-        page.wait_for_url(
-            lambda url: any(s in url for s in
-                            ("/feed", "/checkpoint", "/home", "/uas/login-submit",
-                             "/authwall", "/login-submit")),
-            timeout=30000,
+        # Headless, so there is no window to hand over. Drop the session file
+        # and the next run counts as a first run, which opens one.
+        try:
+            os.remove(self._state_file)
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"LinkedIn stopped the scraper at {page.url.split('?')[0]} — it wants "
+            "you to sign in. Run the scraper again and a browser window will "
+            "open for you to do it once."
         )
-
-        if "/checkpoint" in page.url or "/challenge" in page.url:
-            if self.headless:
-                raise RuntimeError(
-                    "LinkedIn requires 2FA / CAPTCHA verification. "
-                    "Set browser.headless to false in config.json, run again, "
-                    "complete the challenge in the browser window, then switch "
-                    "headless back to true for future runs."
-                )
-            logger.warning(
-                "LinkedIn checkpoint — complete the challenge in the browser window. "
-                "Waiting up to 2 minutes…"
-            )
-            page.wait_for_url(
-                lambda url: "/feed" in url or "/home" in url,
-                timeout=120_000,
-            )
-
-        if "/feed" not in page.url and "/home" not in page.url:
-            raise RuntimeError(
-                f"LinkedIn login failed. Current URL: {page.url}"
-            )
 
     # ── Search & pagination ──────────────────────────────────────────────────
 

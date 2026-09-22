@@ -3,8 +3,10 @@ Standalone scrape runner.
 
 Run with:  py -3.13 run_scrape.py
 
-Opens a visible browser so you can sign in to LinkedIn, then scrapes jobs
-matching your config and saves them to the database.
+Reuses the LinkedIn session saved in linkedin_state.json. Only the first run
+(or the first after that session dies) opens a visible browser to sign in --
+logging in from a cookie-less context on every run is what makes LinkedIn
+throw a "quick security check" at you each time.
 """
 
 import os
@@ -14,78 +16,18 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from playwright.sync_api import sync_playwright
-
-from utils.utils_helpers import load_config, launch_chromium
+from utils.utils_helpers import load_config
 from database.database_db import DB_PATH, init_db
-from modules.jobs.jobs_linkedin import LinkedInScraper, _db_log
-
-
-def do_manual_login(config: dict) -> None:
-    """Open a visible browser, let the user log in, then save the session."""
-    li         = config.get("linkedin", {})
-    state_file = os.path.join(ROOT, li.get("state_file", "linkedin_state.json"))
-
-    with sync_playwright() as pw:
-        browser = launch_chromium(
-            pw, config.get("browser", {}), headless=False, slow_mo=50
-        )
-        ctx = browser.new_context(
-            viewport={"width": 1280, "height": 800},
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            ),
-            locale="en-US",
-            timezone_id="America/New_York",
-        )
-        page = ctx.new_page()
-        page.add_init_script(
-            "Object.defineProperty(navigator,'webdriver',{get:()=>undefined})"
-        )
-
-        try:
-            page.goto(
-                "https://www.linkedin.com/login",
-                wait_until="domcontentloaded",
-                timeout=30_000,
-            )
-        except Exception as exc:
-            browser.close()
-            raise RuntimeError(f"Could not open LinkedIn login page: {exc}") from exc
-
-        try:
-            page.evaluate("window.focus()")
-        except Exception:
-            pass
-
-        input("\nPress Enter in this terminal when you are logged in and can see your LinkedIn feed: ")
-
-        print("\n  Saving session...", flush=True)
-        ctx.storage_state(path=state_file)
-        print(f"  Session saved to {os.path.basename(state_file)}")
-        print("  Starting scrape...\n", flush=True)
-
-        try:
-            ctx.close()
-        except Exception:
-            pass
-        try:
-            browser.close()
-        except Exception:
-            pass
+from modules.jobs.jobs_linkedin import LinkedInScraper
 
 
 def main():
     print("Loading config...")
     config = load_config()
 
+    # No credential check: scraping signs in through the browser window, not
+    # through config. Auto-apply still needs them, Settings still holds them.
     li = config.get("linkedin", {})
-    if not li.get("email") or not li.get("password"):
-        print("ERROR: linkedin.email and linkedin.password must be set in config.json")
-        print("       Go to http://localhost:5000/settings to fill them in.")
-        sys.exit(1)
 
     js        = config.get("job_search", {})
     keywords  = js.get("keywords",  [])
@@ -98,11 +40,12 @@ def main():
     print(f"Keywords : {keywords}")
     print(f"Locations: {locations}")
 
-    init_db()
+    state_file = os.path.join(ROOT, li.get("state_file", "linkedin_state.json"))
+    print("Session  : " + ("reusing " + os.path.basename(state_file)
+                           if os.path.exists(state_file)
+                           else "none saved -- a browser will open for sign-in"))
 
-    # Always do a fresh manual login so the session is guaranteed to be valid.
-    # This overwrites any stale linkedin_state.json from a previous run.
-    do_manual_login(config)
+    init_db()
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row

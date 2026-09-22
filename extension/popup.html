@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+  body { width: 220px; font: 13px system-ui, sans-serif; margin: 12px; }
+  h1 { font-size: 14px; margin: 0 0 10px; }
+  label { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .stat { color: #555; }
+  .err { color: #b00; margin-top: 8px; word-break: break-word; }
+</style>
+<h1>JobBot Capture</h1>
+<label><input type="checkbox" id="enabled"> Capture on</label>
+<div class="stat"><b id="sent">0</b> sent this install</div>
+<div class="stat"><b id="total">—</b> jobs in JobBot</div>
+<div class="err" id="err"></div>
+<script src="popup.js"></script>

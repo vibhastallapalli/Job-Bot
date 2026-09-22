@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "JobBot LinkedIn Capture",
+  "version": "1.0",
+  "description": "Passively saves LinkedIn jobs you browse into JobBot.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1:5000/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.linkedin.com/jobs/*"],
+      "js": ["linkedin.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "JobBot Capture" }
+}
