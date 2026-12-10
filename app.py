@@ -1,5 +1,4 @@
 import atexit
-import json
 import os
 import sqlite3
 import threading
@@ -7,14 +6,13 @@ import threading
 from flask import Flask
 from web.web_routes import main_bp, _automate_worker, _AUTOMATION_IN_PROGRESS
 from database.database_db import init_db, close_db, DB_PATH
+from utils.utils_helpers import load_config
 
 
 def create_app():
     app = Flask(__name__, template_folder="web/templates", static_folder="web/static")
 
-    config_path = os.path.join(os.path.dirname(__file__), "config.json")
-    with open(config_path) as f:
-        app.config["JOB_BOT"] = json.load(f)
+    app.config["JOB_BOT"] = load_config()
 
     app.secret_key = app.config["JOB_BOT"].get("secret_key", "dev-secret-change-me")
 
@@ -70,35 +68,27 @@ def _queue_tick(app):
     if _AUTOMATION_IN_PROGRESS:
         return
 
-    # Counts attempts, not successes — a failed apply still consumes a slot.
-    # That is deliberate: the cap is a rate limit against LinkedIn, so a
-    # failure loop must not be free.
-    daily_cap = app.config["JOB_BOT"].get("limits", {}).get("daily_cap", 12)
+    config = app.config["JOB_BOT"]
+    limits = config.get("limits", {})
+    daily_cap = limits.get("daily_cap", 12)
+    attempts_cap = limits.get("daily_attempts_cap", 3 * daily_cap)
 
     today = date.today().isoformat()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
-        row = conn.execute("SELECT applied FROM daily_stats WHERE date=?", (today,)).fetchone()
-        applied_today = row["applied"] if row else 0
-        if applied_today >= daily_cap:
+        row = conn.execute("SELECT applied, attempts FROM daily_stats WHERE date=?", (today,)).fetchone()
+        applied, attempts = row if row else (0, 0)
+        if applied >= daily_cap or attempts >= attempts_cap:
             return
 
         job = conn.execute(
-            "SELECT * FROM jobs WHERE status='queued' ORDER BY updated_at ASC LIMIT 1"
+            "SELECT * FROM jobs WHERE status='queued' AND attempts < ? "
+            "ORDER BY updated_at, attempts, id LIMIT 1",
+            (limits.get("max_attempts", 3),),
         ).fetchone()
         if not job:
             return
-
-        with app.app_context():
-            config = app.config["JOB_BOT"]
-
-        conn.execute(
-            "INSERT INTO daily_stats (date, applied) VALUES (?, 1) "
-            "ON CONFLICT(date) DO UPDATE SET applied = applied + 1",
-            (today,),
-        )
-        conn.commit()
 
         _AUTOMATION_IN_PROGRESS.add(job["id"])
         t = threading.Thread(

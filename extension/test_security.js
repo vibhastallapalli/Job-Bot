@@ -269,12 +269,13 @@ function testPortsAgreeAcrossTheStack() {
   for (const p of workerPorts)
     assert.strictEqual(p, manifestPort, "the worker talks to a port the manifest does not allow");
 
-  const cfgPath = ["config.json", "config.example.json"]
-    .map((f) => path.join(ROOT, f)).find(fs.existsSync);
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-  assert.strictEqual(String(cfg.server.port), manifestPort,
+  const cfgPath = path.join(ROOT, "config.json");
+  const cfg = fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, "utf8")) : {};
+  const server = cfg.server ?? {};
+  // Match app.py's defaults when a setting is absent.
+  assert.strictEqual(String(Number(server.port ?? 5000)), manifestPort,
     "the extension is pointed at a port Flask is not configured to serve");
-  assert.strictEqual(cfg.server.host, "127.0.0.1", "Flask is configured off loopback");
+  assert.strictEqual(server.host ?? "127.0.0.1", "127.0.0.1", "Flask is configured off loopback");
   console.log(`  ok  manifest, worker and Flask config all agree on 127.0.0.1:${manifestPort}`);
 }
 

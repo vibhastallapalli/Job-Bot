@@ -28,6 +28,9 @@ def main():
     # No credential check: scraping signs in through the browser window, not
     # through config. Auto-apply still needs them, Settings still holds them.
     li = config.get("linkedin", {})
+    if not li.get("automation_enabled", False):
+        print("LinkedIn scraping is disabled (linkedin.automation_enabled is false).", file=sys.stderr)
+        sys.exit(1)
 
     js        = config.get("job_search", {})
     keywords  = js.get("keywords",  [])

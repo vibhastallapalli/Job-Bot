@@ -1,26 +1,14 @@
-"""
-OpenRouter chat client.
-
-Deliberately not the Anthropic SDK: resume tailoring runs on every queued job,
-so it goes to a cheap model through OpenRouter's OpenAI-compatible REST API.
-The Anthropic path (modules/ai/ai_form_filler.py) is separate and stays on the
-official SDK.
-
-Only `requests` is used, which the project already depends on.
-
-    from modules.ai.ai_client import chat_json
-    data = chat_json(prompt, config)
-"""
+"""Single-turn client for OpenAI-compatible chat completions."""
 
 import json
 
 import requests
 
-_URL = "https://openrouter.ai/api/v1/chat/completions"
-
-# Swap in config.json -> openrouter.model; OpenRouter slugs change over time,
-# so verify this one is still served before trusting a failure.
-DEFAULT_MODEL = "deepseek/deepseek-chat"
+DEFAULT_BASE_URL = "https://api.orcarouter.ai/v1"
+DEFAULT_MODELS = {
+    "cheap": "anthropic/claude-haiku-4.5",
+    "mid": "anthropic/claude-sonnet-4.5",
+}
 
 
 class AIError(RuntimeError):
@@ -32,6 +20,7 @@ def chat(
     config: dict,
     *,
     model: str | None = None,
+    tier: str = "cheap",
     max_tokens: int = 4000,
     temperature: float = 0.2,
     json_object: bool = False,
@@ -39,18 +28,27 @@ def chat(
     usage: dict | None = None,
 ) -> str:
     """
-    Send a single-turn prompt to OpenRouter and return the reply text.
+    Send a single-turn prompt to the configured endpoint and return the reply text.
 
     Pass a dict as `usage` to have token counts written into it, so callers can
     report what a run actually cost.
     """
-    orc = config.get("openrouter", {})
-    api_key = (orc.get("api_key") or "").strip()
+    if tier not in DEFAULT_MODELS:
+        raise AIError(f"Invalid model tier: {tier}")
+    llm = config.get("llm", {})
+    legacy = config.get("openrouter", {})
+    base_url = llm.get("base_url") or DEFAULT_BASE_URL
+    api_key = (llm.get("api_key") or "").strip()
+    default_model = DEFAULT_MODELS[tier]
+    if not llm.get("base_url") and not api_key and legacy:
+        base_url = "https://openrouter.ai/api/v1"
+        api_key = (legacy.get("api_key") or "").strip()
+        default_model = legacy.get("model") or "deepseek/deepseek-chat"
     if not api_key:
-        raise AIError("openrouter.api_key is not set in config.json")
+        raise AIError("Set llm.api_key or LLM_API_KEY")
 
     body = {
-        "model": model or orc.get("model") or DEFAULT_MODEL,
+        "model": model or llm.get("models", {}).get(tier) or default_model,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
         "temperature": temperature,
@@ -60,7 +58,7 @@ def chat(
 
     try:
         resp = requests.post(
-            _URL,
+            base_url.rstrip("/") + "/chat/completions",
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
@@ -69,10 +67,10 @@ def chat(
             timeout=timeout,
         )
     except requests.RequestException as exc:
-        raise AIError(f"OpenRouter request failed: {exc}") from exc
+        raise AIError(f"LLM request failed: {exc}") from exc
 
     if resp.status_code != 200:
-        raise AIError(f"OpenRouter returned {resp.status_code}: {resp.text[:400]}")
+        raise AIError(f"LLM returned {resp.status_code}: {resp.text[:400]}")
 
     payload = resp.json()
     if usage is not None:
@@ -94,9 +92,7 @@ def _usage(payload: dict, model: str) -> dict:
     """
     Pull token counts out of the response.
 
-    `cost` is only present if the provider returned one — OpenRouter's activity
-    page is the authoritative number, so this is never computed from a guessed
-    price table.
+    `cost` is only present when the provider returns it.
     """
     u = payload.get("usage") or {}
     out = {
@@ -114,9 +110,8 @@ def _extract(payload: dict) -> str:
     """Pull the message text out of an OpenAI-shaped response."""
     choices = payload.get("choices") or []
     if not choices:
-        # OpenRouter reports upstream provider failures in a top-level `error`.
         err = payload.get("error")
-        raise AIError(f"OpenRouter returned no choices: {err or payload}")
+        raise AIError(f"LLM returned no choices: {err or payload}")
     return (choices[0].get("message") or {}).get("content") or ""
 
 
@@ -147,4 +142,21 @@ if __name__ == "__main__":
         raise SystemExit("should have raised on missing key")
     except AIError as e:
         assert "api_key" in str(e)
+    from unittest.mock import Mock, patch
+
+    reply = Mock(status_code=200)
+    reply.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+    with patch.object(requests, "post", return_value=reply) as post:
+        assert chat("x", {"llm": {"api_key": "default"}}) == "ok"
+        assert post.call_args.args[0] == DEFAULT_BASE_URL + "/chat/completions"
+        assert post.call_args.kwargs["json"]["model"] == DEFAULT_MODELS["cheap"]
+        chat("x", {"llm": {"base_url": "https://example.invalid/v1/", "api_key": "new",
+                           "models": {"mid": "custom/model"}}}, tier="mid")
+        assert post.call_args.args[0] == "https://example.invalid/v1/chat/completions"
+        assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer new"
+        assert post.call_args.kwargs["json"]["model"] == "custom/model"
+        chat("x", {"openrouter": {"api_key": "old", "model": "legacy/model"}}, tier="mid")
+        assert post.call_args.args[0] == "https://openrouter.ai/api/v1/chat/completions"
+        assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer old"
+        assert post.call_args.kwargs["json"]["model"] == "legacy/model"
     print("ai_client OK")

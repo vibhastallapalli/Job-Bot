@@ -124,7 +124,7 @@
       <div class="form-group" style="margin:0;flex:1;max-width:220px">
         <label class="form-label">Update status</label>
         <select name="status" class="form-select">
-          {% for s in ['discovered', 'applied', 'interview', 'offer', 'rejected', 'ignored'] %}
+          {% for s in ['discovered', 'applied', 'interview', 'offer', 'rejected', 'ignored', 'failed'] %}
           <option value="{{ s }}"{% if job.status == s %} selected{% endif %}>
             {{ s | capitalize }}
           </option>
@@ -148,7 +148,7 @@
       Open application form &#8599;
     </a>
     {% endif %}
-    {% if job.status not in ('applied', 'interview') %}
+    {% if job.status not in ('applied', 'interview', 'failed') %}
     <form method="POST" action="{{ url_for('main.automate_job', job_id=job.id) }}" class="inline-form">
       <button class="btn btn--accent" type="submit"
               onclick="return confirm({% if job.easy_apply %}'Start Easy Apply automation for this job? It will be submitted automatically.'{% else %}'Open the external application and fill it in? Nothing is submitted \u2014 the job is parked in Needs review for you to check.'{% endif %})">

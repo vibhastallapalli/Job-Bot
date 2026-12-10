@@ -39,6 +39,7 @@
     ]
   },
   "linkedin": {
+    "automation_enabled": false,
     "email": "your-email@example.com",
     "password": "your-linkedin-password",
     "applicant_filter": "under_50",
@@ -85,14 +86,20 @@
     "education_level": "Bachelor's Degree",
     "experience_level": "Mid-Senior level"
   },
-  "openrouter": {
+  "llm": {
+    "base_url": "https://api.orcarouter.ai/v1",
     "api_key": "",
-    "model": "anthropic/claude-haiku-4.5",
+    "models": {
+      "cheap": "anthropic/claude-haiku-4.5",
+      "mid": "anthropic/claude-sonnet-4.5"
+    },
     "tailor_resume": true,
     "answer_questions": true
   },
   "limits": {
-    "daily_cap": 5
+    "daily_cap": 5,
+    "daily_attempts_cap": 15,
+    "max_attempts": 3
   },
   "server": {
     "host": "127.0.0.1",

@@ -163,12 +163,20 @@ class ApplicationBot:
         company = job.get("company", "Unknown")
         result  = ApplyResult(success=False, job_id=job_id, notes="")
         self._current_job = dict(job)
+        apply_url = next((url for url in (job.get("apply_url"), job_url)
+                          if url and url.startswith(("http://", "https://")) and _ats_for(url)), None)
+        # LinkedIn flagged the account for browser automation.
+        if not apply_url and not self._li.get("automation_enabled", False):
+            result.error = "linkedin_automation_disabled"
+            result.notes = "LinkedIn automation is disabled. A direct supported ATS URL is required."
+            _db_log(db_conn, "WARNING", "automation", result.notes)
+            return result
 
         with sync_playwright() as pw:
             browser = launch_chromium(
                 pw, self._browser, headless=self.headless, slow_mo=self.slow_mo
             )
-            ctx  = self._build_context(browser)
+            ctx  = self._build_context(browser, use_linkedin_state=not apply_url)
             page = ctx.new_page()
             page.add_init_script(
                 "Object.defineProperty(navigator,'webdriver',{get:()=>undefined})"
@@ -179,6 +187,10 @@ class ApplicationBot:
             ctx.on("page", self._popups.append)
 
             try:
+                if apply_url:
+                    page.goto(apply_url, wait_until="domcontentloaded", timeout=self.timeout)
+                    return self._external_apply(page, ctx, job, resume_path, db_conn, result)
+
                 self._ensure_logged_in(page, ctx, db_conn)
 
                 # Navigate to the job page
@@ -191,6 +203,10 @@ class ApplicationBot:
                     result.success = True
                     result.notes   = "Already applied (detected on job page)"
                     result.error   = "already_applied"
+                    db_conn.execute(
+                        "UPDATE jobs SET status='applied', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        (job_id,),
+                    )
                     _db_log(db_conn, "INFO", "automation",
                             f"Already applied: {title} @ {company}")
                     return result
@@ -364,7 +380,7 @@ class ApplicationBot:
 
     # ── Auth (mirrors modules/jobs/linkedin.py) ────────────────────────────
 
-    def _build_context(self, browser) -> BrowserContext:
+    def _build_context(self, browser, *, use_linkedin_state=True) -> BrowserContext:
         kwargs: dict = {
             "viewport":    {"width": 1280, "height": 900},
             "user_agent":  (
@@ -375,7 +391,7 @@ class ApplicationBot:
             "locale":      "en-US",
             "timezone_id": "America/New_York",
         }
-        if os.path.exists(self._state_file):
+        if use_linkedin_state and os.path.exists(self._state_file):
             try:
                 return browser.new_context(storage_state=self._state_file, **kwargs)
             except Exception:
@@ -1160,7 +1176,9 @@ def _ats_for(url: str) -> str | None:
 
 def _ai_enabled(config: dict) -> bool:
     orc = config.get("openrouter", {})
-    return bool((orc.get("api_key") or "").strip()) and bool(orc.get("answer_questions", True))
+    llm = config.get("llm", {})
+    key = llm.get("api_key") or (orc.get("api_key") if not llm.get("base_url") else "")
+    return bool((key or "").strip()) and bool(llm.get("answer_questions", orc.get("answer_questions", True)))
 
 
 def _try_ai_answer(
@@ -1232,6 +1250,11 @@ def _update_db_applied(
     conn.execute(
         "UPDATE jobs SET status='applied', updated_at=CURRENT_TIMESTAMP WHERE id=?",
         (job_id,),
+    )
+    conn.execute(
+        "INSERT INTO daily_stats (date, applied) VALUES (?, 1) "
+        "ON CONFLICT(date) DO UPDATE SET applied=applied+1",
+        (datetime.now().date().isoformat(),),
     )
     conn.commit()
 

@@ -588,9 +588,11 @@
       .then(function (data) {
         var q = document.getElementById('qs-queued');
         var a = document.getElementById('qs-applied');
+        var c = document.getElementById('qs-cap');
         var r = document.getElementById('qs-remaining');
         if (q) q.textContent = data.queued;
         if (a) a.textContent = data.applied_today;
+        if (c) c.textContent = data.cap;
         if (r) r.textContent = data.remaining_today;
       })
       .catch(function () {});

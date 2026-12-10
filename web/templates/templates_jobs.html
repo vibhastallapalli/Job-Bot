@@ -44,7 +44,7 @@
 {# Queue status bar #}
 <div id="queue-status-bar" style="display:flex;align-items:center;gap:1.5rem;padding:.6rem 1.1rem;background:var(--surface);border:1px solid var(--border);border-radius:8px;margin-bottom:1rem;font-size:.82rem;color:var(--text-2)">
   <span>Queued: <strong id="qs-queued" style="color:var(--c-amber)">—</strong></span>
-  <span>Applied today: <strong id="qs-applied" style="color:var(--text)">—</strong> / 12</span>
+  <span>Applied today: <strong id="qs-applied" style="color:var(--text)">—</strong> / <span id="qs-cap">—</span></span>
   <span>Remaining today: <strong id="qs-remaining" style="color:var(--c-green)">—</strong></span>
 </div>
 
@@ -65,6 +65,10 @@
     <a href="{{ url_for('main.jobs') }}?status=needs_review"
        class="filter-tab{% if status == 'needs_review' %} active{% endif %}">
       Needs review <span class="filter-tab__count">{{ counts.needs_review }}</span>
+    </a>
+    <a href="{{ url_for('main.jobs') }}?status=failed"
+       class="filter-tab{% if status == 'failed' %} active{% endif %}">
+      Failed <span class="filter-tab__count">{{ counts.failed }}</span>
     </a>
     <a href="{{ url_for('main.jobs') }}?status=applied"
        class="filter-tab{% if status == 'applied' %} active{% endif %}">
