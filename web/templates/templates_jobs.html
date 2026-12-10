@@ -50,35 +50,39 @@
 
 <div class="actions-row">
   <div class="filter-tabs">
-    <a href="{{ url_for('main.jobs', status='all', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='all', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'all' %} active{% endif %}">
       All <span class="filter-tab__count">{{ counts.all }}</span>
     </a>
-    <a href="{{ url_for('main.jobs', status='discovered', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='discovered', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'discovered' %} active{% endif %}">
       Discovered <span class="filter-tab__count">{{ counts.discovered }}</span>
     </a>
-    <a href="{{ url_for('main.jobs', status='queued', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='queued', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'queued' %} active{% endif %}">
       Queued <span class="filter-tab__count">{{ counts.queued }}</span>
     </a>
-    <a href="{{ url_for('main.jobs', status='needs_review', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='needs_review', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'needs_review' %} active{% endif %}">
       Needs review <span class="filter-tab__count">{{ counts.needs_review }}</span>
     </a>
-    <a href="{{ url_for('main.jobs', status='failed', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='failed', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'failed' %} active{% endif %}">
       Failed <span class="filter-tab__count">{{ counts.failed }}</span>
     </a>
-    <a href="{{ url_for('main.jobs', status='applied', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='low_fit', source=source, sort=sort) }}"
+       class="filter-tab{% if status == 'low_fit' %} active{% endif %}">
+      Low fit <span class="filter-tab__count">{{ counts.low_fit }}</span>
+    </a>
+    <a href="{{ url_for('main.jobs', status='applied', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'applied' %} active{% endif %}">
       Applied <span class="filter-tab__count">{{ counts.applied }}</span>
     </a>
-    <a href="{{ url_for('main.jobs', status='interview', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='interview', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'interview' %} active{% endif %}">
       Interview <span class="filter-tab__count">{{ counts.interview }}</span>
     </a>
-    <a href="{{ url_for('main.jobs', status='rejected', source=source) }}"
+    <a href="{{ url_for('main.jobs', status='rejected', source=source, sort=sort) }}"
        class="filter-tab{% if status == 'rejected' %} active{% endif %}">
       Rejected <span class="filter-tab__count">{{ counts.rejected }}</span>
     </a>
@@ -131,10 +135,10 @@
 </div>
 
 <div class="filter-tabs" role="group" aria-label="Filter by source">
-  <a href="{{ url_for('main.jobs', status=status) }}"
+  <a href="{{ url_for('main.jobs', status=status, sort=sort) }}"
      class="filter-tab{% if source == 'all' %} active{% endif %}">All sources</a>
   {% for option in sources %}
-  <a href="{{ url_for('main.jobs', status=status, source=option) }}"
+  <a href="{{ url_for('main.jobs', status=status, source=option, sort=sort) }}"
      class="filter-tab{% if source == option %} active{% endif %}">{{ option | capitalize }}</a>
   {% endfor %}
 </div>
@@ -181,7 +185,7 @@
           <th>Location</th>
           <th>Source</th>
           <th>Status</th>
-          <th class="sortable-th" data-sort-col="6" style="text-align:center">Match</th>
+          <th style="text-align:center"><a href="{{ url_for('main.jobs', status=status, source=source, sort='' if sort else 'fit') }}">{{ 'Fit ↓' if sort else 'Fit' }}</a></th>
           <th class="sortable-th" data-sort-col="7">Discovered</th>
           <th></th>
         </tr>
@@ -224,8 +228,11 @@
           <td><span class="source-tag">{{ job.source }}</span></td>
           <td><span class="badge badge--{{ job.status }}">{{ job.status }}</span></td>
           <td style="text-align:center">
-            {%- set _t = 'green' if job.score >= 70 else ('yellow' if job.score >= 40 else 'red') -%}
-            <span class="match-score match-score--{{ _t }}" title="{{ job.score }}% keyword match">{{ job.score }}</span>
+            {% set fit = job.fit_score if job.fit_score is not none else job.kw_score %}
+            {% if fit is not none %}
+            <strong>{{ fit | round(1) }}/100</strong>
+            {% if job.reasons %}<div class="td-muted"><small>{{ job.reasons | join(' · ') }}</small></div>{% endif %}
+            {% else %}—{% endif %}
           </td>
           <td class="td-muted" style="white-space:nowrap">
             {%- if job.discovered_at >= cutoff_24h -%}
@@ -306,7 +313,7 @@
 {% if total_pages > 1 %}
 <nav class="pagination" aria-label="Jobs pagination">
   {% if page > 1 %}
-  <a href="{{ url_for('main.jobs', status=status, source=source, page=page - 1) }}"
+  <a href="{{ url_for('main.jobs', status=status, source=source, sort=sort, page=page - 1) }}"
      class="btn btn--ghost btn--sm pg-btn">&#8592; Prev</a>
   {% else %}
   <span class="btn btn--ghost btn--sm pg-btn pg-btn--disabled" aria-disabled="true">&#8592; Prev</span>
@@ -315,7 +322,7 @@
   <span class="pg-indicator">Page {{ page }} of {{ total_pages }}</span>
 
   {% if page < total_pages %}
-  <a href="{{ url_for('main.jobs', status=status, source=source, page=page + 1) }}"
+  <a href="{{ url_for('main.jobs', status=status, source=source, sort=sort, page=page + 1) }}"
      class="btn btn--ghost btn--sm pg-btn">Next &#8594;</a>
   {% else %}
   <span class="btn btn--ghost btn--sm pg-btn pg-btn--disabled" aria-disabled="true">Next &#8594;</span>

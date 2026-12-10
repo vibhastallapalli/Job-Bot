@@ -117,6 +117,7 @@ def check_fetch(conn):
         ]) as head,
         patch("modules.jobs.jobs_freehire.time.sleep") as sleep,
         patch("modules.jobs.jobs_freehire.time.monotonic", return_value=0),
+        patch("modules.jobs.jobs_freehire.load_resume", return_value={"skills": {"Tools": "C++, Python"}}),
     ):
         inserted = source.fetch(conn)
 
@@ -139,7 +140,11 @@ def check_fetch(conn):
     assert inserted[-1]["apply_url"] == "https://freehire.me/api/v1/go/head-fail?src=web"
     assert conn.execute(
         "SELECT COUNT(*) FROM jobs WHERE source='freehire' AND status='discovered'"
-    ).fetchone()[0] == 4
+    ).fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM jobs WHERE source='freehire' AND status='low_fit' AND fit_score IS NULL"
+    ).fetchone()[0] == 3
+    assert inserted[0]["fit_score"] == inserted[0]["kw_score"] >= 20
     assert source.filtered == {
         "senior_title": 90, "old_posting": 1, "closed": 1, "wrong_term": 1,
         "non_intern": 2, "blacklisted": 1,
@@ -173,10 +178,17 @@ def check_routes(conn, config):
         thread.return_value.start.assert_called_once()
     page = client.get("/jobs?source=freehire").get_data(as_text=True)
     assert "source-badge--freehire" in page and "Data Intern" not in page
+    sorted_page = client.get("/jobs?source=freehire&sort=fit").get_data(as_text=True)
+    assert sorted_page.index("Summer 2027 Software Intern") < sorted_page.index("Research Co-op")
+    assert "Matched python" in sorted_page
+    detail = client.get("/jobs/3").get_data(as_text=True)
+    assert "Matched python" in detail and "Fit " in detail
+    dashboard = client.get("/").get_data(as_text=True)
+    assert "LLM usage today" in dashboard and "This month" in dashboard
     csv = client.get("/jobs/export?source=freehire").get_data(as_text=True)
     assert "Research Co-op" in csv and "Data Intern" not in csv
     assert client.post("/jobs/queue", data={"all": "1", "source": "freehire"}).status_code == 302
-    assert conn.execute("SELECT DISTINCT source FROM jobs WHERE status='queued'").fetchall() == [("freehire",)]
+    assert conn.execute("SELECT source FROM jobs WHERE status='queued'").fetchall() == [("freehire",)]
 
 
 def main():

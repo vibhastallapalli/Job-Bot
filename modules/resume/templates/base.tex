@@ -9,7 +9,8 @@
 \usepackage{fancyhdr}
 \usepackage{babel}
 \usepackage{mathptmx}
-\usepackage{fontawesome5}
+\input{glyphtounicode}
+\pdfgentounicode=1
 
 % -------------------- PAGE SETUP --------------------
 \pagestyle{fancy}
@@ -69,6 +70,9 @@
     ((* for c in contact *))((* if c.url *))\href{((( c.url )))}{((( c.text | tex )))}((* else *))((( c.text | tex )))((* endif *))((* if not loop.last *)) $|$ ((* endif *))
     ((* endfor *))
     }
+    ((* if availability | default('') | trim *))\\
+    {\small ((( availability | tex )))}
+    ((* endif *))
 \end{center}
 
 \vspace{-14pt}
@@ -113,7 +117,7 @@
 \resumeSubHeadingListStart
 ((* for p in projects *))
   \resumeProjectHeading
-    {((( p.name | tex ))) $|$ \normalfont\textit{((( p.tech | tex )))}((* if p.url *)) \href{((( p.url )))}{\faGithub}((* endif *))}{((( p.dates | tex )))}
+    {((( p.name | tex ))) $|$ \normalfont\textit{((( p.tech | tex )))}((* if p.url *)) \href{((( p.url )))}{GitHub}((* endif *))}{((( p.dates | tex )))}
     \resumeItemListStart
 ((* for b in p.bullets *))
       \resumeItem{((( b | tex )))}

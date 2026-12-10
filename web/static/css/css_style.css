@@ -446,6 +446,7 @@ tbody tr:hover td { background: rgba(255,255,255,.022); }
 .badge--applied    { background: var(--c-amber-bg); color: var(--c-amber); }
 .badge--interview  { background: var(--c-green-bg); color: var(--c-green); }
 .badge--offer      { background: rgba(124,104,245,.18); color: var(--accent); }
+.badge--low_fit,
 .badge--failed,
 .badge--rejected   { background: var(--c-red-bg);   color: var(--c-red); }
 .badge--ignored    { background: var(--c-gray-bg);  color: var(--text-2); }
@@ -1313,6 +1314,7 @@ body:has(.shortcut-bar) #back-to-top { bottom: calc(2.25rem + 1rem); }
 .palette__status--applied    { background: var(--c-amber-bg);         color: var(--c-amber);  }
 .palette__status--interview  { background: var(--c-green-bg);         color: var(--c-green);  }
 .palette__status--offer      { background: rgba(124,104,245,.18);     color: var(--accent);   }
+.palette__status--low_fit,
 .palette__status--failed,
 .palette__status--rejected   { background: var(--c-red-bg);           color: var(--c-red);    }
 .palette__status--ignored    { background: var(--c-gray-bg);          color: var(--text-2);   }
@@ -1527,6 +1529,7 @@ body:has(.shortcut-bar) #back-to-top { bottom: calc(2.25rem + 1rem); }
 .nav-search__item-status--applied    { background: var(--c-amber-bg);     color: var(--c-amber);  }
 .nav-search__item-status--interview  { background: var(--c-green-bg);     color: var(--c-green);  }
 .nav-search__item-status--offer      { background: rgba(124,104,245,.18); color: var(--accent);   }
+.nav-search__item-status--low_fit,
 .nav-search__item-status--failed,
 .nav-search__item-status--rejected   { background: var(--c-red-bg);       color: var(--c-red);    }
 .nav-search__item-status--ignored    { background: var(--c-gray-bg);      color: var(--text-2);   }

@@ -11,7 +11,11 @@ from urllib.parse import quote, unquote_plus, urljoin, urlsplit
 
 import requests
 
+from modules.match.fit import score_job
+from modules.resume.resume_compiler import load_resume
+
 logger = logging.getLogger(__name__)
+
 BASE_URL = "https://freehire.me"
 DEFAULTS = {
     "enabled": True,
@@ -145,6 +149,7 @@ def _existing_keys(db):
 
 class FreehireSource:
     def __init__(self, config):
+        self.config = config
         self.settings = {**DEFAULTS, **config.get("freehire", {})}
         self.blacklist = {_normalize(name) for name in
                           config.get("job_search", {}).get("blacklisted_companies", [])}
@@ -212,6 +217,7 @@ class FreehireSource:
                                    location=job.get("location") or "", source="freehire",
                                    status="discovered", description=description,
                                    url=url, apply_url=url, external_id=slug)
+                    listing["skills"] = job.get("skills")
                     candidates.append((listing, pair, go_url))
                 if len(jobs) < 100:
                     break
@@ -226,11 +232,12 @@ class FreehireSource:
                 if slug in slugs or url in urls or go_url in urls or pair in pairs:
                     self.counts["duplicates"] += 1
                     continue
-                db.execute(
+                cursor = db.execute(
                     "INSERT INTO jobs (url,title,company,location,source,status,description,apply_url,external_id) "
                     "VALUES (:url,:title,:company,:location,:source,:status,:description,:apply_url,:external_id)",
                     listing,
                 )
+                listing["id"] = cursor.lastrowid
                 inserted.append(listing)
                 slugs.add(slug)
                 urls.add(url)
@@ -243,7 +250,22 @@ class FreehireSource:
             level = "WARNING" if self.counts["search_errors"] else "INFO"
             db.execute("INSERT INTO logs (level, module, message) VALUES (?, 'scraper', ?)", (level, summary))
         logger.log(getattr(logging, level), summary)
+        if inserted:
+            try:
+                resume = load_resume(self.config.get("resume", {}).get("data"))
+            except (OSError, ValueError) as exc:
+                logger.warning("Freehire fit scoring skipped: %s", exc)
+            else:
+                inserted = [self._score(job, resume, db) for job in inserted]
         return inserted
+
+    def _score(self, job, resume, db):
+        # One bad job must not stop the rest of the batch from being scored.
+        try:
+            return score_job(self.config, job, resume, db)
+        except Exception as exc:
+            logger.warning("Freehire scoring failed for %s: %s", job.get("external_id"), exc)
+            return job
 
     def summary(self):
         fields = ("fetched", "passed_filters", "duplicates", "inserted", "ats_urls", "search_errors")

@@ -1,4 +1,5 @@
 import hmac
+import json
 import os
 import re
 import secrets
@@ -15,7 +16,7 @@ from utils.utils_helpers import log_event
 main_bp = Blueprint("main", __name__)
 
 _VALID_STATUSES    = {"discovered", "applied", "interview", "offer", "rejected", "ignored",
-                      "queued", "needs_review", "failed"}
+                      "queued", "needs_review", "failed", "low_fit"}
 _SCRAPE_IN_PROGRESS = False   # guarded by GIL; single scrape at a time
 _SCHEDULER_ACTIVE   = False   # set to True once APScheduler is started
 
@@ -145,8 +146,16 @@ def dashboard():
                          f"L {140 + _bot_hw},{_bot_y} L {140 - _bot_hw},{_bot_y} Z")
         _fs["text_y"] = _top_y + 27
 
+    llm_totals = {}
+    for period, start in (("today", today), ("month", today.replace(day=1))):
+        llm_totals[period] = db.execute(
+            "SELECT COALESCE(SUM(prompt_tokens+completion_tokens), 0), COALESCE(SUM(cost), 0) "
+            "FROM llm_usage WHERE date(created_at, 'localtime') >= ?", (start.isoformat(),)
+        ).fetchone()
+
     return render_template(
         "templates_index.html",
+        llm_totals=llm_totals,
         stats=stats,
         recent_jobs=recent_jobs,
         recent_logs=recent_logs,
@@ -176,6 +185,9 @@ def jobs():
     from datetime import datetime, timedelta
     status_filter = request.args.get("status", "all")
     source_filter = request.args.get("source", "all")
+    fit_sort = request.args.get("sort") == "fit"
+    sort = "fit" if fit_sort else ""
+    fit_order = "COALESCE(fit_score, kw_score) DESC, " if fit_sort else ""
     db = get_db()
 
     try:
@@ -193,14 +205,14 @@ def jobs():
     page = min(page, total_pages)
     job_rows = db.execute(
         f"SELECT * FROM jobs WHERE {where} "
-        "ORDER BY COALESCE(starred,0) DESC, discovered_at DESC LIMIT ? OFFSET ?",
+        f"ORDER BY {fit_order}COALESCE(starred,0) DESC, discovered_at DESC LIMIT ? OFFSET ?",
         (*params, _PAGE_SIZE, (page - 1) * _PAGE_SIZE),
     ).fetchall()
 
     counts = {s: db.execute(f"SELECT COUNT(*) FROM jobs WHERE {source_where} AND status=?",
                             (*source_params, s)).fetchone()[0]
               for s in ("discovered", "applied", "interview", "rejected", "queued",
-                        "needs_review", "failed")}
+                        "needs_review", "failed", "low_fit")}
     counts["all"] = db.execute(f"SELECT COUNT(*) FROM jobs WHERE {source_where}", source_params).fetchone()[0]
     sources = [row[0] for row in db.execute(
         "SELECT DISTINCT source FROM jobs WHERE source IS NOT NULL AND source != '' ORDER BY source"
@@ -233,7 +245,7 @@ def jobs():
     jobs_list = []
     for row in job_rows:
         j = dict(row)
-        j["score"] = _calc_match_score(j.get("title", ""), j.get("description", ""), keywords)
+        j["reasons"] = json.loads(j["fit_reasons"] or "[]")
         jobs_list.append(j)
 
     all_jobs_kb = db.execute(
@@ -247,7 +259,7 @@ def jobs():
             kanban_cols[j["status"]].append(j)
 
     return render_template("templates_jobs.html", jobs=jobs_list, status=status_filter,
-                           source=source_filter, sources=sources,
+                           source=source_filter, sources=sources, sort=sort,
                            counts=counts, heatmap=heatmap, cutoff_24h=cutoff_24h,
                            cutoff_3d=cutoff_3d, easy_apply_count=easy_apply_count,
                            kanban_cols=kanban_cols, page=page, total_pages=total_pages,
@@ -432,9 +444,7 @@ def scrape_status():
 
 # ── Queue ──────────────────────────────────────────────────────────────────
 
-# Easy Apply jobs get submitted end to end; offsite ones get filled and parked
-# in needs_review. Both are worth queueing — only already-handled jobs are not.
-_QUEUEABLE = "status NOT IN ('applied','interview','offer','queued','needs_review','failed')"
+_QUEUEABLE = "status NOT IN ('applied','interview','offer','queued','needs_review','failed','low_fit')"
 
 
 @main_bp.route("/jobs/queue", methods=["POST"])
@@ -471,7 +481,7 @@ def queue_jobs():
         except ValueError:
             continue
         job = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if job and job["status"] not in ("applied", "interview", "offer", "queued", "failed"):
+        if job and job["status"] not in ("applied", "interview", "offer", "queued", "failed", "low_fit"):
             db.execute(
                 "UPDATE jobs SET status='queued', attempts=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
                 (job_id,),
@@ -619,7 +629,8 @@ def job_detail(job_id):
             pass
 
     return render_template("templates_job_detail.html", job=job, timeline=timeline,
-                           match_score=match_score, interview_countdown=interview_countdown)
+                           match_score=match_score, fit_reasons=json.loads(job["fit_reasons"] or "[]"),
+                           interview_countdown=interview_countdown)
 
 
 @main_bp.route("/jobs/<int:job_id>/status", methods=["POST"])
@@ -715,6 +726,9 @@ def automate_job(job_id):
     if job["status"] == "failed":
         flash("This job has exhausted its automatic attempts.", "warning")
         return redirect(url_for("main.job_detail", job_id=job_id))
+    if job["status"] == "low_fit":
+        flash("This job fell below the resume keyword threshold.", "warning")
+        return redirect(url_for("main.job_detail", job_id=job_id))
 
     if job_id in _AUTOMATION_IN_PROGRESS:
         flash("Automation already running for this job.", "warning")
@@ -762,7 +776,7 @@ def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
                 current = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
                 if (not current or current["status"] != job.get("status", current["status"])
                         or current["attempts"] != job.get("attempts", current["attempts"])
-                        or current["status"] == "failed" or current["attempts"] >= max_attempts
+                        or current["status"] in {"failed", "low_fit"} or current["attempts"] >= max_attempts
                         or applied >= daily_cap or attempts_today >= attempts_cap):
                     return
 
@@ -779,7 +793,31 @@ def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
                 try:
                     if resume_path is None:
                         from modules.resume.resume_tailor import build_for_job
-                        resume_path = build_for_job(config, dict(current), conn)
+                        build_error = None
+                        try:
+                            resume_path = build_for_job(config, dict(current), conn)
+                        except Exception as exc:
+                            conn.rollback()
+                            build_error = exc
+                        conn.execute("BEGIN IMMEDIATE")
+                        latest = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+                        if not latest or latest["status"] == "low_fit":
+                            # A deleted job has no retry counter to refund.
+                            refunded = not latest or conn.execute(
+                                "UPDATE jobs SET attempts=attempts-1 WHERE id=? AND attempts=?",
+                                (job_id, attempts),
+                            ).rowcount
+                            if refunded:
+                                conn.execute("UPDATE daily_stats SET attempts=MAX(attempts-1, 0) WHERE date=?",
+                                             (today,))
+                            conn.commit()
+                            if build_error is not None:
+                                log_event(conn, "ERROR", "automation",
+                                          f"Resume build failed for job {job_id}: {build_error}")
+                            return
+                        conn.commit()
+                        if build_error is not None:
+                            raise build_error
 
                     from modules.browser.browser_automation import ApplicationBot
                     result = ApplicationBot(config).apply_job(dict(current), conn, resume_path=resume_path)
