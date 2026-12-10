@@ -8,6 +8,7 @@ list of JobListing objects.
 
 Currently implemented sources:
   linkedin — LinkedInScraper (Playwright, Easy Apply only)
+  freehire — FreehireSource (public search API)
 
 Stub sources (NotImplementedError, ignored gracefully):
   indeed, greenhouse
@@ -16,6 +17,8 @@ Stub sources (NotImplementedError, ignored gracefully):
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
+
+from modules.jobs.jobs_freehire import DEFAULTS
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +46,15 @@ class JobScraper:
         js = config.get("job_search", {})
         self.keywords  = js.get("keywords", [])
         self.locations = js.get("locations", [])
-        self.sources   = js.get("sources", [])
+        self.sources   = [source for source in js.get("sources", []) if source != "freehire"]
+        if config.get("freehire", {}).get("enabled", DEFAULTS["enabled"]):
+            self.sources.append("freehire")
         self.blacklist = set(js.get("blacklisted_companies", []))
         self.db = db_conn
 
     # ── Public API ──────────────────────────────────────────────────────────
 
-    def fetch_all(self) -> list[JobListing]:
+    def fetch_all(self, include_linkedin: bool = True) -> list[JobListing]:
         """
         Scrape every configured source.  Unimplemented sources are skipped
         silently; errors in any one source are logged and do not abort others.
@@ -57,6 +62,10 @@ class JobScraper:
         """
         results: list[JobListing] = []
         for source in self.sources:
+            if source == "linkedin" and (
+                not include_linkedin or not self._config.get("linkedin", {}).get("automation_enabled", False)
+            ):
+                continue
             handler = getattr(self, f"_fetch_{source}", None)
             if handler is None:
                 logger.warning("No handler for source '%s' — skipping", source)
@@ -98,6 +107,16 @@ class JobScraper:
                 easy_apply=j.easy_apply,
             )
             for j in scraped
+        ]
+
+    def _fetch_freehire(self) -> list[JobListing]:
+        from modules.jobs.jobs_freehire import FreehireSource
+
+        jobs = FreehireSource(self._config).fetch(self.db)
+        return [
+            JobListing(url=j["url"], title=j["title"], company=j["company"],
+                       location=j["location"], source=j["source"], description=j["description"])
+            for j in jobs
         ]
 
     # ── Stubs (future sources) ────────────────────────────────────────────────

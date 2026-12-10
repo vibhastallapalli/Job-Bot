@@ -2,6 +2,7 @@ import atexit
 import os
 import sqlite3
 import threading
+from contextlib import closing
 
 from flask import Flask
 from web.web_routes import main_bp, _automate_worker, _AUTOMATION_IN_PROGRESS
@@ -103,6 +104,7 @@ def _queue_tick(app):
 
 def _start_scheduler(app):
     from apscheduler.schedulers.background import BackgroundScheduler
+    from modules.jobs.jobs_freehire import DEFAULTS, FreehireSource
     import web.web_routes as _routes
 
     scheduler = BackgroundScheduler()
@@ -113,6 +115,15 @@ def _start_scheduler(app):
         seconds=390,
         jitter=150,
     )
+    config = app.config["JOB_BOT"]
+    freehire = {**DEFAULTS, **config.get("freehire", {})}
+    if freehire["enabled"]:
+        def fetch_freehire():
+            with closing(sqlite3.connect(DB_PATH, timeout=60)) as conn:
+                FreehireSource(config).fetch(conn)
+
+        scheduler.add_job(fetch_freehire, "interval", hours=freehire["interval_hours"],
+                          id="freehire", max_instances=1, coalesce=True)
     scheduler.start()
     _routes._SCHEDULER_ACTIVE = True
     atexit.register(scheduler.shutdown)

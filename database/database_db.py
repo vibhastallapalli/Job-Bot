@@ -43,9 +43,12 @@ def migrate_db():
         "ALTER TABLE jobs ADD COLUMN starred         INTEGER DEFAULT 0",
         "ALTER TABLE jobs ADD COLUMN apply_url       TEXT",
         "ALTER TABLE jobs ADD COLUMN attempts        INTEGER DEFAULT 0",
+        "ALTER TABLE jobs ADD COLUMN external_id     TEXT",
     ]
     conn = sqlite3.connect(DB_PATH)
     conn.execute("BEGIN IMMEDIATE")
+    if "source" not in {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}:
+        conn.execute("ALTER TABLE jobs ADD COLUMN source TEXT DEFAULT 'linkedin'")
     if "attempts" not in {row[1] for row in conn.execute("PRAGMA table_info(daily_stats)")}:
         conn.execute("ALTER TABLE daily_stats ADD COLUMN attempts INTEGER DEFAULT 0")
         # The old applied counter recorded attempts. Recover submits from their records.

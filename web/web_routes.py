@@ -175,6 +175,7 @@ def jobs():
     import math as _math
     from datetime import datetime, timedelta
     status_filter = request.args.get("status", "all")
+    source_filter = request.args.get("source", "all")
     db = get_db()
 
     try:
@@ -182,28 +183,28 @@ def jobs():
     except (ValueError, TypeError):
         page = 1
 
-    if status_filter == "all":
-        total_count = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-        job_rows = db.execute(
-            "SELECT * FROM jobs ORDER BY COALESCE(starred,0) DESC, discovered_at DESC LIMIT ? OFFSET ?",
-            (_PAGE_SIZE, (page - 1) * _PAGE_SIZE),
-        ).fetchall()
-    else:
-        total_count = db.execute(
-            "SELECT COUNT(*) FROM jobs WHERE status=?", (status_filter,)
-        ).fetchone()[0]
-        job_rows = db.execute(
-            "SELECT * FROM jobs WHERE status=? ORDER BY COALESCE(starred,0) DESC, discovered_at DESC LIMIT ? OFFSET ?",
-            (status_filter, _PAGE_SIZE, (page - 1) * _PAGE_SIZE),
-        ).fetchall()
-
+    source_where, source_params = ("source=?", [source_filter]) if source_filter != "all" else ("1", [])
+    where, params = source_where, source_params.copy()
+    if status_filter != "all":
+        where += " AND status=?"
+        params.append(status_filter)
+    total_count = db.execute(f"SELECT COUNT(*) FROM jobs WHERE {where}", params).fetchone()[0]
     total_pages = max(1, _math.ceil(total_count / _PAGE_SIZE))
     page = min(page, total_pages)
+    job_rows = db.execute(
+        f"SELECT * FROM jobs WHERE {where} "
+        "ORDER BY COALESCE(starred,0) DESC, discovered_at DESC LIMIT ? OFFSET ?",
+        (*params, _PAGE_SIZE, (page - 1) * _PAGE_SIZE),
+    ).fetchall()
 
-    counts = {s: db.execute("SELECT COUNT(*) FROM jobs WHERE status=?", (s,)).fetchone()[0]
+    counts = {s: db.execute(f"SELECT COUNT(*) FROM jobs WHERE {source_where} AND status=?",
+                            (*source_params, s)).fetchone()[0]
               for s in ("discovered", "applied", "interview", "rejected", "queued",
                         "needs_review", "failed")}
-    counts["all"] = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    counts["all"] = db.execute(f"SELECT COUNT(*) FROM jobs WHERE {source_where}", source_params).fetchone()[0]
+    sources = [row[0] for row in db.execute(
+        "SELECT DISTINCT source FROM jobs WHERE source IS NOT NULL AND source != '' ORDER BY source"
+    )]
 
     dow_rows = db.execute(
         "SELECT CAST(strftime('%w', submitted_at) AS INTEGER) AS dow, COUNT(*) AS cnt "
@@ -219,12 +220,12 @@ def jobs():
         for d, lbl in zip(_dow_order, _dow_labels)
     ]
 
-    easy_apply_count = db.execute("SELECT COUNT(*) FROM jobs WHERE easy_apply=1").fetchone()[0]
-    _qw, _qp = _QUEUEABLE, []
-    if status_filter != "all":
-        _qw += " AND status=?"
-        _qp.append(status_filter)
-    queueable_count = db.execute(f"SELECT COUNT(*) FROM jobs WHERE {_qw}", _qp).fetchone()[0]
+    easy_apply_count = db.execute(
+        f"SELECT COUNT(*) FROM jobs WHERE {source_where} AND easy_apply=1", source_params
+    ).fetchone()[0]
+    queueable_count = db.execute(
+        f"SELECT COUNT(*) FROM jobs WHERE {where} AND {_QUEUEABLE}", params
+    ).fetchone()[0]
     cutoff_24h = (datetime.utcnow() - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     cutoff_3d  = (datetime.utcnow() - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -235,7 +236,9 @@ def jobs():
         j["score"] = _calc_match_score(j.get("title", ""), j.get("description", ""), keywords)
         jobs_list.append(j)
 
-    all_jobs_kb = db.execute("SELECT * FROM jobs ORDER BY discovered_at DESC").fetchall()
+    all_jobs_kb = db.execute(
+        f"SELECT * FROM jobs WHERE {source_where} ORDER BY discovered_at DESC", source_params
+    ).fetchall()
     kanban_cols = {"discovered": [], "applied": [], "interview": [], "offer": []}
     for row in all_jobs_kb:
         j = dict(row)
@@ -244,6 +247,7 @@ def jobs():
             kanban_cols[j["status"]].append(j)
 
     return render_template("templates_jobs.html", jobs=jobs_list, status=status_filter,
+                           source=source_filter, sources=sources,
                            counts=counts, heatmap=heatmap, cutoff_24h=cutoff_24h,
                            cutoff_3d=cutoff_3d, easy_apply_count=easy_apply_count,
                            kanban_cols=kanban_cols, page=page, total_pages=total_pages,
@@ -295,16 +299,19 @@ def export_jobs_csv():
     from flask import Response
 
     status_filter = request.args.get("status", "all")
+    source_filter = request.args.get("source", "all")
     q = request.args.get("q", "").strip().lower()
     db = get_db()
     keywords = current_app.config["JOB_BOT"].get("job_search", {}).get("keywords", [])
 
-    if status_filter == "all":
-        rows = db.execute("SELECT * FROM jobs ORDER BY discovered_at DESC").fetchall()
-    else:
-        rows = db.execute(
-            "SELECT * FROM jobs WHERE status=? ORDER BY discovered_at DESC", (status_filter,)
-        ).fetchall()
+    where, params = [], []
+    for column, value in (("status", status_filter), ("source", source_filter)):
+        if value != "all":
+            where.append(f"{column}=?")
+            params.append(value)
+    rows = db.execute(
+        f"SELECT * FROM jobs WHERE {' AND '.join(where) or '1'} ORDER BY discovered_at DESC", params
+    ).fetchall()
 
     if q:
         rows = [r for r in rows
@@ -331,6 +338,8 @@ def export_jobs_csv():
 
 @main_bp.route("/jobs/scrape", methods=["POST"])
 def scrape_jobs():
+    from modules.jobs.jobs_freehire import DEFAULTS
+
     global _SCRAPE_IN_PROGRESS
     if _SCRAPE_IN_PROGRESS:
         flash("A scrape is already running — check the live log below for progress.", "warning")
@@ -338,54 +347,59 @@ def scrape_jobs():
 
     config = current_app.config["JOB_BOT"]
     li_cfg = config.get("linkedin", {})
+    freehire_enabled = config.get("freehire", {}).get("enabled", DEFAULTS["enabled"])
 
     # Browser automation got the LinkedIn account flagged.
-    if not li_cfg.get("automation_enabled", False):
+    linkedin_enabled = li_cfg.get("automation_enabled", False)
+    if not linkedin_enabled and not freehire_enabled:
         message = "LinkedIn scraping is disabled (linkedin.automation_enabled is false)."
         log_event(get_db(), "WARNING", "scraper", message)
         flash(message, "warning")
         return redirect(url_for("main.jobs"))
 
-    if not li_cfg.get("email") or not li_cfg.get("password"):
+    include_linkedin = linkedin_enabled and "linkedin" in config.get("job_search", {}).get("sources", [])
+    if include_linkedin and (not li_cfg.get("email") or not li_cfg.get("password")):
         flash(
             "LinkedIn credentials are not configured. "
             "Enter your email and password in Settings first.",
             "warning",
         )
-        return redirect(url_for("main.settings"))
+        if not freehire_enabled:
+            return redirect(url_for("main.settings"))
+        include_linkedin = False
 
     # Warn if this is the first run (no saved session yet)
     state_file = os.path.join(
         os.path.dirname(DB_PATH),
         li_cfg.get("state_file", "linkedin_state.json"),
     )
-    if not os.path.exists(state_file):
+    if include_linkedin and not os.path.exists(state_file):
         flash(
             "No LinkedIn session found — a browser window will open so you can log in. "
             "Complete sign-in and any 2FA in that window; scraping starts automatically afterwards.",
             "warning",
         )
 
-    t = threading.Thread(target=_scrape_worker, args=(config,), daemon=True)
+    t = threading.Thread(target=_scrape_worker, args=(config, include_linkedin), daemon=True)
     t.start()
 
     flash("Scrape started — watch the live log below for progress.", "info")
     return redirect(url_for("main.jobs"))
 
 
-def _scrape_worker(config: dict) -> None:
+def _scrape_worker(config: dict, include_linkedin: bool = True) -> None:
     """Background thread: open own DB connection, run scraper, log result."""
     global _SCRAPE_IN_PROGRESS
     _SCRAPE_IN_PROGRESS = True
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=60)
     conn.row_factory = sqlite3.Row
     try:
         from modules.jobs.jobs_scraper import JobScraper
         scraper  = JobScraper(config, conn)
-        new_jobs = scraper.fetch_all()
+        new_jobs = scraper.fetch_all(include_linkedin=include_linkedin)
         conn.execute(
             "INSERT INTO logs (level, module, message) VALUES ('INFO', 'scraper', ?)",
-            (f"Scrape complete — {len(new_jobs)} new LinkedIn jobs saved",),
+            (f"Scrape complete — {len(new_jobs)} new jobs saved",),
         )
         conn.commit()
     except Exception as exc:
@@ -430,16 +444,20 @@ def queue_jobs():
     if request.form.get("all"):
         where, params = _QUEUEABLE, []
         status = request.form.get("status", "all")
+        source = request.form.get("source", "all")
         if status != "all":
             where += " AND status=?"
             params.append(status)
+        if source != "all":
+            where += " AND source=?"
+            params.append(source)
         n = db.execute(
             f"UPDATE jobs SET status='queued', attempts=0, updated_at=CURRENT_TIMESTAMP WHERE {where}",
             params,
         ).rowcount
         db.commit()
         flash(f"{n} job(s) added to the queue.", "success")
-        return redirect(url_for("main.jobs", status=status))
+        return redirect(url_for("main.jobs", status=status, source=source))
 
     job_ids = request.form.getlist("job_ids")
     if not job_ids:
