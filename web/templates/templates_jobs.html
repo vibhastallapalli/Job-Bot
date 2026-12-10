@@ -50,35 +50,35 @@
 
 <div class="actions-row">
   <div class="filter-tabs">
-    <a href="{{ url_for('main.jobs') }}?status=all"
+    <a href="{{ url_for('main.jobs', status='all', source=source) }}"
        class="filter-tab{% if status == 'all' %} active{% endif %}">
       All <span class="filter-tab__count">{{ counts.all }}</span>
     </a>
-    <a href="{{ url_for('main.jobs') }}?status=discovered"
+    <a href="{{ url_for('main.jobs', status='discovered', source=source) }}"
        class="filter-tab{% if status == 'discovered' %} active{% endif %}">
       Discovered <span class="filter-tab__count">{{ counts.discovered }}</span>
     </a>
-    <a href="{{ url_for('main.jobs') }}?status=queued"
+    <a href="{{ url_for('main.jobs', status='queued', source=source) }}"
        class="filter-tab{% if status == 'queued' %} active{% endif %}">
       Queued <span class="filter-tab__count">{{ counts.queued }}</span>
     </a>
-    <a href="{{ url_for('main.jobs') }}?status=needs_review"
+    <a href="{{ url_for('main.jobs', status='needs_review', source=source) }}"
        class="filter-tab{% if status == 'needs_review' %} active{% endif %}">
       Needs review <span class="filter-tab__count">{{ counts.needs_review }}</span>
     </a>
-    <a href="{{ url_for('main.jobs') }}?status=failed"
+    <a href="{{ url_for('main.jobs', status='failed', source=source) }}"
        class="filter-tab{% if status == 'failed' %} active{% endif %}">
       Failed <span class="filter-tab__count">{{ counts.failed }}</span>
     </a>
-    <a href="{{ url_for('main.jobs') }}?status=applied"
+    <a href="{{ url_for('main.jobs', status='applied', source=source) }}"
        class="filter-tab{% if status == 'applied' %} active{% endif %}">
       Applied <span class="filter-tab__count">{{ counts.applied }}</span>
     </a>
-    <a href="{{ url_for('main.jobs') }}?status=interview"
+    <a href="{{ url_for('main.jobs', status='interview', source=source) }}"
        class="filter-tab{% if status == 'interview' %} active{% endif %}">
       Interview <span class="filter-tab__count">{{ counts.interview }}</span>
     </a>
-    <a href="{{ url_for('main.jobs') }}?status=rejected"
+    <a href="{{ url_for('main.jobs', status='rejected', source=source) }}"
        class="filter-tab{% if status == 'rejected' %} active{% endif %}">
       Rejected <span class="filter-tab__count">{{ counts.rejected }}</span>
     </a>
@@ -93,6 +93,7 @@
           onsubmit="return confirm('Queue all {{ queueable_count }} job(s) for auto-apply?')">
       <input type="hidden" name="all" value="1">
       <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="source" value="{{ source }}">
       <button class="btn btn--accent btn--sm" type="submit"
               title="Queue every job in this filter — the scheduler works through them one at a time"
               {% if not queueable_count %}disabled{% endif %}>
@@ -104,7 +105,7 @@
       <button class="btn btn--primary btn--sm" type="submit">Scrape new jobs</button>
     </form>
     <a id="export-csv-btn"
-       href="{{ url_for('main.export_jobs_csv') }}?status={{ status }}"
+       href="{{ url_for('main.export_jobs_csv', status=status, source=source) }}"
        class="btn btn--ghost btn--sm" title="Download filtered jobs as CSV">
       <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="2.2"
@@ -127,6 +128,15 @@
       <span class="focus-btn__label">Focus</span>
     </button>
   </div>
+</div>
+
+<div class="filter-tabs" role="group" aria-label="Filter by source">
+  <a href="{{ url_for('main.jobs', status=status) }}"
+     class="filter-tab{% if source == 'all' %} active{% endif %}">All sources</a>
+  {% for option in sources %}
+  <a href="{{ url_for('main.jobs', status=status, source=option) }}"
+     class="filter-tab{% if source == option %} active{% endif %}">{{ option | capitalize }}</a>
+  {% endfor %}
 </div>
 
 <div class="view-tabs" role="tablist" aria-label="Jobs view">
@@ -263,7 +273,7 @@
               </svg>
               <div class="empty-state__title">No jobs found yet</div>
               <div class="empty-state__desc">
-                Hit <strong>Scrape new jobs</strong> above to pull fresh listings from LinkedIn,
+                Hit <strong>Scrape new jobs</strong> above to pull fresh listings,
                 or load some demo data to explore the interface.
               </div>
               <div style="display:flex;gap:.6rem;flex-wrap:wrap;justify-content:center">
@@ -296,7 +306,7 @@
 {% if total_pages > 1 %}
 <nav class="pagination" aria-label="Jobs pagination">
   {% if page > 1 %}
-  <a href="{{ url_for('main.jobs') }}?status={{ status }}&page={{ page - 1 }}"
+  <a href="{{ url_for('main.jobs', status=status, source=source, page=page - 1) }}"
      class="btn btn--ghost btn--sm pg-btn">&#8592; Prev</a>
   {% else %}
   <span class="btn btn--ghost btn--sm pg-btn pg-btn--disabled" aria-disabled="true">&#8592; Prev</span>
@@ -305,7 +315,7 @@
   <span class="pg-indicator">Page {{ page }} of {{ total_pages }}</span>
 
   {% if page < total_pages %}
-  <a href="{{ url_for('main.jobs') }}?status={{ status }}&page={{ page + 1 }}"
+  <a href="{{ url_for('main.jobs', status=status, source=source, page=page + 1) }}"
      class="btn btn--ghost btn--sm pg-btn">Next &#8594;</a>
   {% else %}
   <span class="btn btn--ghost btn--sm pg-btn pg-btn--disabled" aria-disabled="true">Next &#8594;</span>
@@ -337,6 +347,7 @@
           </div>
           <div class="kb-card__company">{{ job.company }}</div>
           <div class="kb-card__meta">
+            <span class="source-badge source-badge--{{ job.source | lower }}">{{ job.source | capitalize }}</span>
             {% if job.easy_apply %}<span class="kb-card__badge kb-card__badge--ea">Easy Apply</span>{% endif %}
             {%- set _t = 'green' if job.score >= 70 else ('yellow' if job.score >= 40 else 'red') -%}
             <span class="match-score match-score--sm match-score--{{ _t }}" title="{{ job.score }}% keyword match">{{ job.score }}</span>

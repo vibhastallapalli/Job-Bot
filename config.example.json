@@ -38,6 +38,20 @@
       "On-site"
     ]
   },
+  "freehire": {
+    "enabled": true,
+    "queries": [
+      "title:software OR title:developer OR title:SWE OR title:engineer",
+      "title:data OR title:analyst",
+      "title:\"machine learning\" OR title:ML OR title:AI",
+      "title:quant OR title:fintech OR title:trading"
+    ],
+    "countries": ["CA", "US"],
+    "employment_type": ["internship"],
+    "posted_within_days": 14,
+    "max_pages": 5,
+    "interval_hours": 6
+  },
   "linkedin": {
     "automation_enabled": false,
     "email": "your-email@example.com",
