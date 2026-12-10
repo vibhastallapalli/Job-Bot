@@ -81,6 +81,18 @@ def _board_locations(ats, raw):
     return [_location_entry(location)]
 
 
+def _safe_url(url, domain, fallback):
+    """Remote APIs are untrusted: only https links on the ATS's own domain are stored."""
+    try:
+        parts = urlsplit(url or "")
+        host = parts.hostname or ""
+    except ValueError:
+        return fallback
+    if parts.scheme == "https" and (host == domain or host.endswith("." + domain)):
+        return url
+    return fallback
+
+
 def parse_job(board, raw):
     ats, token = board["ats"], board["token"]
     job_id = raw.get("id")
@@ -105,7 +117,7 @@ def parse_job(board, raw):
     elif ats in ("lever", "lever_eu"):
         title = raw.get("text")
         region = "eu." if ats == "lever_eu" else ""
-        url = raw.get("hostedUrl") or f"https://jobs.{region}lever.co/{token}/{job_id}"
+        url = _safe_url(raw.get("hostedUrl"), "lever.co", f"https://jobs.{region}lever.co/{token}/{job_id}")
         location = (raw.get("categories") or {}).get("location")
         created = raw.get("createdAt")
         if created is not None:
@@ -114,7 +126,7 @@ def parse_job(board, raw):
             except (TypeError, OverflowError, ValueError, OSError):
                 posted = "invalid"
     elif ats == "ashby":
-        url = raw.get("jobUrl") or f"https://jobs.ashbyhq.com/{token}/{job_id}"
+        url = _safe_url(raw.get("jobUrl"), "ashbyhq.com", f"https://jobs.ashbyhq.com/{token}/{job_id}")
         posted = raw.get("publishedAt")
     else:
         title = raw.get("name")
@@ -157,39 +169,47 @@ class BoardsSource:
             inserted, updates, seen = [], {}, set()
             limit = watchlist.get("max_boards_per_run", 120)
             ordered = sorted(watchlist["boards"], key=lambda board: board.get("last_fetched_at") or "")
-            with SourceRun(db, "watchlist") as summary:
-                for board in ordered:
-                    ats, token = board["ats"], board["token"]
-                    if not valid_board(ats, token) or board_key(ats, token) in seen:
-                        continue
-                    identity = board_key(ats, token)
-                    seen.add(identity)
-                    source = f"board:{ats}:{token}"
-                    if not board.get("active", True):
-                        self.counts[source] = {"status": "inactive"}
-                        continue
-                    if paused(db, f"ats:{ats}") or paused(db, source):
-                        self.counts[source] = {"status": "paused"}
-                        continue
-                    if len(updates) >= limit:
-                        summary.counts["capped"] = 1
-                        break
-                    saved, run, status = self._fetch_board(db, board, source)
-                    self.counts[source] = {**run.counts, "status": status}
-                    updates[identity] = {"last_fetched_at": now(), "last_status": status}
-                    if status == "not_found":
-                        updates[identity]["active"] = False
-                    inserted.extend(saved)
-                    for field in ("requested", "returned", "inserted", "http_errors"):
-                        summary.counts[field] += run.counts[field]
-                if updates:
-                    def persist(current):
-                        for board in current["boards"]:
-                            identity = board_key(board["ats"], board["token"])
-                            board.update(updates.get(identity, {}))
-                        return True
+            def persist_updates():
+                if not updates:
+                    return
 
-                    update_watchlist(persist)
+                def persist(current):
+                    for board in current["boards"]:
+                        identity = board_key(board["ats"], board["token"])
+                        board.update(updates.get(identity, {}))
+                    return True
+
+                update_watchlist(persist)
+
+            with SourceRun(db, "watchlist") as summary:
+                try:
+                    for board in ordered:
+                        ats, token = board["ats"], board["token"]
+                        if not valid_board(ats, token) or board_key(ats, token) in seen:
+                            continue
+                        identity = board_key(ats, token)
+                        seen.add(identity)
+                        source = f"board:{ats}:{token}"
+                        if not board.get("active", True):
+                            self.counts[source] = {"status": "inactive"}
+                            continue
+                        if paused(db, f"ats:{ats}") or paused(db, source):
+                            self.counts[source] = {"status": "paused"}
+                            continue
+                        if len(updates) >= limit:
+                            summary.counts["capped"] = 1
+                            break
+                        saved, run, status = self._fetch_board(db, board, source)
+                        self.counts[source] = {**run.counts, "status": status}
+                        updates[identity] = {"last_fetched_at": now(), "last_status": status}
+                        if status == "not_found":
+                            updates[identity]["active"] = False
+                        inserted.extend(saved)
+                        for field in ("requested", "returned", "inserted", "http_errors"):
+                            summary.counts[field] += run.counts[field]
+                finally:
+                    # Progress must survive an aborted run, or the same boards are retried first forever.
+                    persist_updates()
             return score_jobs(self.config, inserted, db)
         finally:
             _LOCK.release()
@@ -216,6 +236,9 @@ class BoardsSource:
             except BoardNotFound as error:
                 not_found = True
                 run.note = str(error)
+            except (AttributeError, TypeError) as error:
+                # A malformed payload must not abort the run before the board is marked fetched.
+                run.status, run.note = "error", f"Malformed ATS payload: {error}"
             finally:
                 saved = insert_jobs(db, candidates, run.counts)
                 run.counts["inserted"] = len(saved)

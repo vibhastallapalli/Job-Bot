@@ -9,7 +9,7 @@ import requests
 from modules.jobs.jobs_boards import BoardNotFound, board_jobs, board_page
 from modules.jobs.jobs_common import is_placement
 from modules.jobs.jobs_exa import DEFAULT_QUERIES, search_urls
-from modules.jobs.jobs_health import SourceRun, now, paused
+from modules.jobs.jobs_health import Blocked, SourceRun, now, paused
 from modules.jobs.jobs_watchlist import board_key, extract_board, load_watchlist, update_watchlist, valid_board
 
 DEFAULTS = {"enabled": True, "interval_days": 7, "max_new_boards": 25,
@@ -31,7 +31,12 @@ def _candidates(db, run, source, settings):
     elif source == "import":
         for path in settings["import_files"]:
             with Path(path).expanduser().open(encoding="utf-8") as file:
-                for row in json.load(file):
+                rows = json.load(file)
+                if not isinstance(rows, list):
+                    raise ValueError(f"{path} must contain a JSON list of boards")
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
                     ats = _IMPORT_ATS.get((row.get("platform") or "").casefold())
                     token = row.get("slug")
                     if valid_board(ats, token):
@@ -105,14 +110,18 @@ def discover_boards(config, db):
             boards = []
             with SourceRun(db, label) as run:
                 try:
-                    candidates = {}
-                    for board, priority in _candidates(db, run, source, settings):
-                        if board:
-                            identity = board_key(*board)
-                            if identity not in candidates or priority > candidates[identity][1]:
-                                candidates[identity] = (board, priority)
-                            if source != "exa":
-                                run.counts["returned"] = len(candidates)
+                    candidates, collect_error = {}, None
+                    try:
+                        for board, priority in _candidates(db, run, source, settings):
+                            if board:
+                                identity = board_key(*board)
+                                if identity not in candidates or priority > candidates[identity][1]:
+                                    candidates[identity] = (board, priority)
+                                if source != "exa":
+                                    run.counts["returned"] = len(candidates)
+                    except (Blocked, requests.RequestException, ValueError, KeyError, TypeError, OSError) as error:
+                        # One failed search must not discard boards already found; report it after verifying them.
+                        collect_error = error
                     for (ats, token), _ in sorted(candidates.values(), key=lambda entry: -entry[1]):
                         identity = board_key(ats, token)
                         if identity in known or (source != "import" and identity in tried):
@@ -129,6 +138,8 @@ def discover_boards(config, db):
                             if remaining == 0:
                                 run.counts["capped"] = 1
                                 break
+                    if collect_error:
+                        raise collect_error
                 finally:
                     run.counts["inserted"] = _save_boards(boards, known)
             counts[label] = {**run.counts, "status": run.status}
