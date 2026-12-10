@@ -56,6 +56,9 @@ def chat(
     if json_object:
         body["response_format"] = {"type": "json_object"}
 
+    if usage is not None:
+        # Even a failed request has a model, though billing data may be unavailable.
+        usage.update(_usage({}, body["model"]))
     try:
         resp = requests.post(
             base_url.rstrip("/") + "/chat/completions",
@@ -72,7 +75,12 @@ def chat(
     if resp.status_code != 200:
         raise AIError(f"LLM returned {resp.status_code}: {resp.text[:400]}")
 
-    payload = resp.json()
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise AIError("LLM returned an invalid response") from exc
+    if not isinstance(payload, dict):
+        raise AIError("LLM returned an invalid response")
     if usage is not None:
         usage.update(_usage(payload, body["model"]))
     return _extract(payload)

@@ -34,6 +34,8 @@ def migrate_db():
     are upgraded automatically on app start.  Each ALTER TABLE is wrapped
     in a try/except because SQLite has no IF NOT EXISTS for columns.
     """
+    from database.database_models import LLM_USAGE_SCHEMA
+
     new_columns = [
         "ALTER TABLE jobs ADD COLUMN description     TEXT",
         "ALTER TABLE jobs ADD COLUMN applicant_count INTEGER",
@@ -44,6 +46,11 @@ def migrate_db():
         "ALTER TABLE jobs ADD COLUMN apply_url       TEXT",
         "ALTER TABLE jobs ADD COLUMN attempts        INTEGER DEFAULT 0",
         "ALTER TABLE jobs ADD COLUMN external_id     TEXT",
+        "ALTER TABLE jobs ADD COLUMN kw_score        REAL",
+        "ALTER TABLE jobs ADD COLUMN fit_score       REAL",
+        "ALTER TABLE jobs ADD COLUMN fit_reasons     TEXT",
+        "ALTER TABLE jobs ADD COLUMN role_family     TEXT",
+        "ALTER TABLE jobs ADD COLUMN resume_coverage REAL",
     ]
     conn = sqlite3.connect(DB_PATH)
     conn.execute("BEGIN IMMEDIATE")
@@ -59,6 +66,7 @@ def migrate_db():
             WHERE submitted_at IS NOT NULL GROUP BY 1
             ON CONFLICT(date) DO UPDATE SET applied=excluded.applied
         """)
+    conn.execute(LLM_USAGE_SCHEMA)
     for sql in new_columns:
         try:
             conn.execute(sql)

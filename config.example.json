@@ -107,8 +107,13 @@
       "cheap": "anthropic/claude-haiku-4.5",
       "mid": "anthropic/claude-sonnet-4.5"
     },
+    "sonnet_for_top": false,
     "tailor_resume": true,
     "answer_questions": true
+  },
+  "match": {
+    "prefilter_min": 20,
+    "sonnet_min": 85
   },
   "limits": {
     "daily_cap": 5,

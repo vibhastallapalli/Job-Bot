@@ -6,6 +6,19 @@ New columns added after initial release (description, applicant_count,
 easy_apply) are handled by migrate_db() in db.py for existing installs.
 """
 
+LLM_USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id            INTEGER NOT NULL REFERENCES jobs(id),
+    task              TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    prompt_tokens     INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    cost              REAL,
+    created_at        DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -20,6 +33,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     easy_apply      INTEGER DEFAULT 0,
     attempts        INTEGER DEFAULT 0,
     notes           TEXT,
+    kw_score        REAL,
+    fit_score       REAL,
+    fit_reasons     TEXT,
+    role_family     TEXT,
+    resume_coverage REAL,
     discovered_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -53,4 +71,4 @@ CREATE TABLE IF NOT EXISTS daily_stats (
     applied INTEGER DEFAULT 0,
     attempts INTEGER DEFAULT 0
 );
-"""
+""" + LLM_USAGE_SCHEMA
