@@ -35,8 +35,10 @@ def _catalog(resume):
                     originals[bid] = text
                     facts[bid] = next((old for old in originals if originals[old] == text), bid)
             bullets.update(originals)
-            for n, variant in enumerate(entry.get("bullet_variants", [])):
-                if originals and isinstance(variant, dict) and isinstance(variant.get("text"), str):
+            variants = entry.get("bullet_variants")
+            for n, variant in enumerate(variants if isinstance(variants, list) else []):
+                if (originals and isinstance(variant, dict) and isinstance(variant.get("text"), str)
+                        and variant["text"].strip()):
                     bid = f"{eid}.v{n}"
                     text = variant["text"]
                     closest = max(originals, key=lambda old: _similarity(text, originals[old]))
@@ -88,8 +90,9 @@ def _validate(plan, catalog):
     for sid, items in chosen.items():
         if sid not in skills or not _unique_strings(items) or any(i not in skills[sid] for i in items):
             raise AIError("Invalid skill selection")
-    if not any(len(items) >= 3 for items in chosen.values()):
-        raise AIError("Plan keeps no skill category with at least 3 items")
+    minimum = min(3, max(map(len, skills.values()), default=0))
+    if max(map(len, chosen.values()), default=0) < minimum:
+        raise AIError(f"Plan keeps no skill category with at least {minimum} items")
 
 
 def _fallback(resume, catalog, weights):
@@ -143,7 +146,8 @@ def _select(resume, job, config, catalog, weights, usage):
         'and "skills" mapping skill IDs to ordered lists of exact existing skill strings. '
         'Keep all experience entries with 2–3 bullets each. Pick up to 4 projects with 2 bullets '
         'each. Use bullets from their own entry only. Bullet IDs sharing a fact ID are alternatives, '
-        'so choose only one per fact. Reorder or omit skills as appropriate.\n'
+        'so choose only one per fact. Keep three skills in one category, or its full list '
+        'if every category has fewer than three.\n'
         + json.dumps({"job": job_context(job), "entries": {
             eid: {k: entry[k] for k in ("org", "role", "name", "tech") if k in entry}
             for eid, entry in entries.items()},
@@ -154,8 +158,8 @@ def _select(resume, job, config, catalog, weights, usage):
         plan = chat_json(prompt, config, tier=tier, max_tokens=1200, usage=usage)
         _validate(plan, catalog)
         return plan
-    except (AIError, TypeError, KeyError, ValueError, AttributeError):
-        # Any malformed reply falls back; it must never cost the application.
+    except AIError as exc:
+        logging.getLogger(__name__).warning("Tailor fallback for job %s (%s)", job.get("id"), type(exc).__name__)
         return _fallback(resume, catalog, weights)
 
 
@@ -224,6 +228,12 @@ def _check_pdf(path, base, weights, job, db):
 
 
 def build_for_job(config: dict, job: dict, db_conn=None) -> str | None:
+    if db_conn is not None:
+        row = db_conn.execute("SELECT status FROM jobs WHERE id=?", (job["id"],)).fetchone()
+        if row is not None:
+            job = dict(job, status=row[0])
+    if job.get("status") == "low_fit":
+        return None
     resume_cfg = config.get("resume", {})
     compiler = ResumeCompiler(resume_cfg)
     name = f"resume_job_{job['id']}"

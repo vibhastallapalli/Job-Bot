@@ -1,6 +1,7 @@
 """Single-turn client for OpenAI-compatible chat completions."""
 
 import json
+import sys
 
 import requests
 
@@ -77,22 +78,13 @@ def chat(
 
     try:
         payload = resp.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise AIError("LLM returned an invalid response") from exc
     if not isinstance(payload, dict):
         raise AIError("LLM returned an invalid response")
     if usage is not None:
-        try:
-            usage.update(_usage(payload, body["model"]))
-        except (AttributeError, TypeError) as exc:
-            raise AIError("LLM returned an invalid usage block") from exc
-    try:
-        text = _extract(payload)
-    except (AttributeError, TypeError) as exc:
-        raise AIError("LLM returned an invalid response") from exc
-    if not isinstance(text, str):
-        raise AIError("LLM returned non-text content")
-    return text
+        usage.update(_usage(payload, body["model"]))
+    return _extract(payload)
 
 
 def chat_json(prompt: str, config: dict, **kwargs) -> dict:
@@ -101,7 +93,7 @@ def chat_json(prompt: str, config: dict, **kwargs) -> dict:
     text = chat(prompt, config, **kwargs)
     try:
         return _loads_loose(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise AIError(f"Model did not return valid JSON: {text[:400]}") from exc
 
 
@@ -111,25 +103,36 @@ def _usage(payload: dict, model: str) -> dict:
 
     `cost` is only present when the provider returns it.
     """
-    u = payload.get("usage") or {}
-    out = {
-        "model": payload.get("model") or model,
-        "prompt_tokens": u.get("prompt_tokens", 0),
-        "completion_tokens": u.get("completion_tokens", 0),
-        "total_tokens": u.get("total_tokens", 0),
-    }
+    u = payload.get("usage")
+    u = {} if u is None else u
+    response_model = payload.get("model")
+    if not isinstance(u, dict) or (response_model is not None and not isinstance(response_model, str)):
+        raise AIError("LLM returned an invalid usage block")
+    out = {"model": response_model or model}
+    for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        count = u.get(field)
+        if count is not None and (type(count) is not int or not 0 <= count <= 2**63 - 1):
+            raise AIError(f"LLM returned an invalid {field} count")
+        out[field] = count or 0
     if "cost" in u:
-        out["cost"] = u["cost"]
+        cost = u["cost"]
+        if cost is not None and (type(cost) not in (int, float) or not abs(cost) <= sys.float_info.max):
+            raise AIError("LLM returned an invalid usage cost")
+        out["cost"] = float(cost) if cost is not None else None
     return out
 
 
 def _extract(payload: dict) -> str:
     """Pull the message text out of an OpenAI-shaped response."""
-    choices = payload.get("choices") or []
-    if not choices:
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         err = payload.get("error")
         raise AIError(f"LLM returned no choices: {err or payload}")
-    return (choices[0].get("message") or {}).get("content") or ""
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise AIError("LLM returned no text content")
+    return content
 
 
 def _loads_loose(text: str) -> dict:

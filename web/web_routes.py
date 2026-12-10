@@ -793,12 +793,17 @@ def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
                 try:
                     if resume_path is None:
                         from modules.resume.resume_tailor import build_for_job
-                        resume_path = build_for_job(config, dict(current), conn)
+                        build_error = None
+                        try:
+                            resume_path = build_for_job(config, dict(current), conn)
+                        except Exception as exc:
+                            conn.rollback()
+                            build_error = exc
+                        conn.execute("BEGIN IMMEDIATE")
                         latest = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
                         if not latest or latest["status"] == "low_fit":
-                            # Scored late: the job was never really attempted.
-                            # Only refund the attempt this worker counted, and only once.
-                            refunded = conn.execute(
+                            # A deleted job has no retry counter to refund.
+                            refunded = not latest or conn.execute(
                                 "UPDATE jobs SET attempts=attempts-1 WHERE id=? AND attempts=?",
                                 (job_id, attempts),
                             ).rowcount
@@ -806,7 +811,13 @@ def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
                                 conn.execute("UPDATE daily_stats SET attempts=MAX(attempts-1, 0) WHERE date=?",
                                              (today,))
                             conn.commit()
+                            if build_error is not None:
+                                log_event(conn, "ERROR", "automation",
+                                          f"Resume build failed for job {job_id}: {build_error}")
                             return
+                        conn.commit()
+                        if build_error is not None:
+                            raise build_error
 
                     from modules.browser.browser_automation import ApplicationBot
                     result = ApplicationBot(config).apply_job(dict(current), conn, resume_path=resume_path)

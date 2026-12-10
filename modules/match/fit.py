@@ -1,6 +1,7 @@
 """Score jobs once, using the cheap judge only after the offline prefilter."""
 
 import json
+import logging
 import threading
 
 from modules.ai.ai_client import AIError, chat_json
@@ -90,10 +91,11 @@ def score_job(config, job, resume, db=None):
             score = kw_score
             try:
                 result = chat_json(prompt, config, tier="cheap", max_tokens=300, usage=usage)
-                if _valid(result):
-                    score, reasons, family = result["score"], result["reasons"], result["role_family"]
-            except (AIError, TypeError, KeyError, ValueError):
-                pass   # keep the keyword score
+                if not _valid(result):
+                    raise AIError("Invalid fit score")
+                score, reasons, family = result["score"], result["reasons"], result["role_family"]
+            except AIError as exc:
+                logging.getLogger(__name__).warning("Fit fallback for job %s (%s)", job.get("id"), type(exc).__name__)
             finally:
                 record_usage(db, job.get("id"), "fit", usage)
 

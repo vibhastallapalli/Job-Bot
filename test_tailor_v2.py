@@ -85,6 +85,15 @@ def check_plans():
     print("  ok  strict IDs, fact groups, exact application, cheap/mid tiers and deterministic fallback")
 
 
+def check_sparse_skills():
+    resume = {"skills": {"Languages": "SQL, Python", "Tools": "Git"}}
+    catalog = tailor._catalog(resume)
+    plan = tailor._fallback(resume, catalog, {})
+    tailor._validate(plan, catalog)
+    assert tailor._apply(resume, plan, catalog)["skills"] == resume["skills"]
+    print("  ok  sparse resume keeps its available skills and can pass validation")
+
+
 def check_db(directory):
     db_path = str(Path(directory) / "test.db")
     with patch.object(database_db, "DB_PATH", db_path), closing(sqlite3.connect(db_path)) as db:
@@ -173,6 +182,7 @@ def check_db(directory):
 
 if __name__ == "__main__":
     check_plans()
+    check_sparse_skills()
     with TemporaryDirectory() as tmp:
         check_db(tmp)
     print("tailor v2 OK")
