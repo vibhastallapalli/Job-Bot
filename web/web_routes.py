@@ -281,7 +281,10 @@ def move_job(job_id):
     db = get_db()
     if not db.execute("SELECT id FROM jobs WHERE id=?", (job_id,)).fetchone():
         return jsonify({"ok": False, "error": "not found"}), 404
-    db.execute("UPDATE jobs SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (new_status, job_id))
+    # A user-driven change off 'failed' must reset the retry budget, or a job
+    # later re-queued with attempts >= max_attempts is never picked and never fails.
+    db.execute("UPDATE jobs SET status=?, attempts=CASE WHEN ?='failed' THEN attempts ELSE 0 END, "
+               "updated_at=CURRENT_TIMESTAMP WHERE id=?", (new_status, new_status, job_id))
     db.commit()
     return jsonify({"ok": True})
 
@@ -431,7 +434,7 @@ def queue_jobs():
             where += " AND status=?"
             params.append(status)
         n = db.execute(
-            f"UPDATE jobs SET status='queued', updated_at=CURRENT_TIMESTAMP WHERE {where}",
+            f"UPDATE jobs SET status='queued', attempts=0, updated_at=CURRENT_TIMESTAMP WHERE {where}",
             params,
         ).rowcount
         db.commit()
@@ -452,7 +455,7 @@ def queue_jobs():
         job = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if job and job["status"] not in ("applied", "interview", "offer", "queued", "failed"):
             db.execute(
-                "UPDATE jobs SET status='queued', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                "UPDATE jobs SET status='queued', attempts=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
                 (job_id,),
             )
             queued_count += 1
@@ -611,7 +614,10 @@ def update_job_status(job_id):
     if not job:
         flash("Job not found.", "error")
         return redirect(url_for("main.jobs"))
-    db.execute("UPDATE jobs SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (new_status, job_id))
+    # A user-driven change off 'failed' must reset the retry budget, or a job
+    # later re-queued with attempts >= max_attempts is never picked and never fails.
+    db.execute("UPDATE jobs SET status=?, attempts=CASE WHEN ?='failed' THEN attempts ELSE 0 END, "
+               "updated_at=CURRENT_TIMESTAMP WHERE id=?", (new_status, new_status, job_id))
     db.execute("INSERT INTO logs (level,module,message) VALUES ('INFO','ui',?)",
                (f"Status → '{new_status}': {job['title']} at {job['company']}",))
     db.commit()
