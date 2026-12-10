@@ -36,12 +36,12 @@ def _catalog(resume):
                     facts[bid] = next((old for old in originals if originals[old] == text), bid)
             bullets.update(originals)
             for n, variant in enumerate(entry.get("bullet_variants", [])):
-                if originals:
+                if originals and isinstance(variant, dict) and isinstance(variant.get("text"), str):
                     bid = f"{eid}.v{n}"
                     text = variant["text"]
                     closest = max(originals, key=lambda old: _similarity(text, originals[old]))
                     bullets[bid], facts[bid] = text, facts[closest]
-                    if "concise" in variant["source"].casefold():
+                    if "concise" in str(variant.get("source", "")).casefold():
                         concise.add(bid)
     skills = {}
     for section in ("skills", "extra_skills"):

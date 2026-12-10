@@ -82,8 +82,17 @@ def chat(
     if not isinstance(payload, dict):
         raise AIError("LLM returned an invalid response")
     if usage is not None:
-        usage.update(_usage(payload, body["model"]))
-    return _extract(payload)
+        try:
+            usage.update(_usage(payload, body["model"]))
+        except (AttributeError, TypeError) as exc:
+            raise AIError("LLM returned an invalid usage block") from exc
+    try:
+        text = _extract(payload)
+    except (AttributeError, TypeError) as exc:
+        raise AIError("LLM returned an invalid response") from exc
+    if not isinstance(text, str):
+        raise AIError("LLM returned non-text content")
+    return text
 
 
 def chat_json(prompt: str, config: dict, **kwargs) -> dict:

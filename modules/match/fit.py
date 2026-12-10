@@ -28,8 +28,8 @@ def record_usage(db, job_id, task, usage):
             db.execute(
                 "INSERT INTO llm_usage (job_id, task, model, prompt_tokens, completion_tokens, cost) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (job_id, task, usage["model"], usage.get("prompt_tokens", 0),
-                 usage.get("completion_tokens", 0), usage.get("cost")),
+                (job_id, task, usage["model"], usage.get("prompt_tokens") or 0,
+                 usage.get("completion_tokens") or 0, usage.get("cost")),
             )
 
 
