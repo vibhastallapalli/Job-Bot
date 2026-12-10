@@ -4,10 +4,11 @@ that keep any other page in your browser out of the endpoint."""
 import io
 import os
 import sqlite3
-import tempfile
+from unittest.mock import patch
 
-DB = os.path.join(tempfile.mkdtemp(), "ingest_test.db")
-os.environ["JOB_BOT_DB"] = DB
+from test_support import DB, assert_test_db
+
+assert_test_db()
 # Pinned here so the suite never creates or reads the real token file.
 TOKEN = "test-token-not-a-secret"
 os.environ["JOB_BOT_INGEST_TOKEN"] = TOKEN
@@ -28,7 +29,8 @@ def _count(url):
 
 
 def test_ingest():
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
 
     # A card: title/company/location only, easy_apply unknown.
     r = client.post("/api/ingest/linkedin", headers=H, json={"jobs": [
@@ -77,7 +79,8 @@ def test_ingest():
 
 def test_redelivery_is_a_no_op():
     """At-least-once delivery means the same payload can arrive twice."""
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
 
@@ -99,7 +102,8 @@ def test_redelivery_is_a_no_op():
 
 def test_batch_limit():
     """A 200 must mean the whole batch landed, so oversize is rejected, not trimmed."""
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     conn = sqlite3.connect(DB)
     job = lambda i: {"url": f"https://www.linkedin.com/jobs/view/{i}/", "title": f"Job {i}"}
 
@@ -125,7 +129,8 @@ def test_company_is_not_a_location():
     that picks the wrong segment sends the company as the location. COALESCE
     only stops NULLs, so without this guard "AMD" would overwrite "Markham, ON".
     """
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
     url = "https://www.linkedin.com/jobs/view/5150/"
@@ -171,7 +176,8 @@ def test_auth_is_required():
     can POST to 127.0.0.1 from your own machine, and CORS stops it reading the
     reply, never sending the request.
     """
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     job = {"url": "https://www.linkedin.com/jobs/view/7001/", "title": "Drive-by"}
     stored = lambda: _count("https://www.linkedin.com/jobs/view/7001/")
 
@@ -217,7 +223,8 @@ def test_token_route_is_extension_only():
     the same GET — it just cannot read the answer, because no CORS header is
     ever returned. That asymmetry is the whole point, so assert it.
     """
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     r = client.get("/api/ingest/token")
     assert r.status_code == 200 and r.json["token"] == TOKEN
     assert not any(h.lower().startswith("access-control-") for h in r.headers.keys()), \
@@ -231,7 +238,8 @@ def test_token_route_is_extension_only():
 
 def test_schema_is_enforced():
     """Wrong types skip the job rather than being coerced into the database."""
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     url = "https://www.linkedin.com/jobs/view/7100/"
     base = {"url": url, "title": "Mech Co-op"}
 
@@ -276,7 +284,8 @@ def test_apply_url_scheme_is_restricted():
     javascript: or data: scheme stored here executes in JobBot's own origin
     the moment you click the button.
     """
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     url = "https://www.linkedin.com/jobs/view/7200/"
     for scheme in ["javascript:alert(document.cookie)",
                    "data:text/html,<script>fetch('http://x/'+document.cookie)</script>",
@@ -297,7 +306,8 @@ def test_apply_url_scheme_is_restricted():
 
 
 def test_lengths_are_capped():
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     url = "https://www.linkedin.com/jobs/view/7300/"
     client.post("/api/ingest/linkedin", headers=H, json={"jobs": [{
         "url": url,
@@ -324,7 +334,8 @@ def test_capture_can_never_start_an_auto_apply():
     so nothing the extension sends — however crafted — can enqueue a browser
     session against LinkedIn.
     """
-    client = create_app().test_client()
+    with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
+        client = create_app().test_client()
     url = "https://www.linkedin.com/jobs/view/7400/"
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row

@@ -20,7 +20,8 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "config.j
 
 
 def load_config(path: str = CONFIG_PATH, *, use_env: bool = True) -> dict:
-    load_dotenv()
+    if use_env:
+        load_dotenv()
     with open(path, encoding="utf-8") as f:
         config = json.load(f)
     if use_env:
@@ -30,6 +31,8 @@ def load_config(path: str = CONFIG_PATH, *, use_env: bool = True) -> dict:
             ("LINKEDIN_EMAIL", "linkedin", "email"),
             ("LINKEDIN_PASSWORD", "linkedin", "password"),
             ("MS_CLIENT_SECRET", "microsoft", "client_secret"),
+            ("EXA_API_KEY", "discovery", "exa_api_key"),
+            ("BRAVE_API_KEY", "discovery", "brave_api_key"),
             ("FLASK_SECRET_KEY", None, "secret_key"),
         ):
             value = os.getenv(name)

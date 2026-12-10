@@ -1,5 +1,9 @@
 """Offline resume and fit checks. Run: python test_tailor_v2.py."""
 
+from test_support import assert_test_db
+
+assert_test_db()
+
 import json
 import sqlite3
 from contextlib import closing

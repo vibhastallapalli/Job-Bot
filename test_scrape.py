@@ -6,6 +6,10 @@ Opens LinkedIn in a visible browser, waits for the page to load,
 and prints the page title + first 500 chars of visible text.
 """
 
+from test_support import assert_test_db
+
+assert_test_db()
+
 from playwright.sync_api import sync_playwright
 
 with sync_playwright() as pw:

@@ -19,6 +19,33 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 );
 """
 
+SOURCE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS source_runs (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    requested INTEGER NOT NULL,
+    returned INTEGER NOT NULL,
+    inserted INTEGER NOT NULL,
+    capped INTEGER NOT NULL,
+    http_errors INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ok', 'blocked', 'error')),
+    note TEXT,
+    est_cost REAL
+);
+CREATE INDEX IF NOT EXISTS source_runs_by_source ON source_runs(source, id);
+CREATE TABLE IF NOT EXISTS source_pauses (
+    source TEXT PRIMARY KEY,
+    paused_at TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS freehire_board_urls (
+    url TEXT PRIMARY KEY,
+    priority INTEGER NOT NULL
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,6 +65,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     fit_reasons     TEXT,
     role_family     TEXT,
     resume_coverage REAL,
+    posted_at       TEXT,
+    posted_at_source TEXT NOT NULL DEFAULT 'unknown',
     discovered_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
 );

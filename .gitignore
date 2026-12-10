@@ -19,3 +19,5 @@ resume.json
 .jobbot_ingest_token
 
 .vs/
+watchlist.json
+watchlist.json.tmp

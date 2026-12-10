@@ -52,6 +52,17 @@
     "max_pages": 5,
     "interval_hours": 6
   },
+  "watchlist": {
+    "posted_within_days": 180,
+    "countries": ["CA", "US"]
+  },
+  "discovery": {
+    "enabled": true,
+    "interval_days": 7,
+    "max_new_boards": 25,
+    "sources": ["exa", "freehire", "db", "import"],
+    "import_files": []
+  },
   "linkedin": {
     "automation_enabled": false,
     "email": "your-email@example.com",

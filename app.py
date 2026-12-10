@@ -105,6 +105,9 @@ def _queue_tick(app):
 def _start_scheduler(app):
     from apscheduler.schedulers.background import BackgroundScheduler
     from modules.jobs.jobs_freehire import DEFAULTS, FreehireSource
+    from modules.jobs.jobs_boards import BoardsSource
+    from modules.jobs.jobs_discovery import DEFAULTS as DISCOVERY_DEFAULTS, discover_boards
+    from modules.jobs.jobs_watchlist import load_watchlist
     import web.web_routes as _routes
 
     scheduler = BackgroundScheduler()
@@ -124,6 +127,22 @@ def _start_scheduler(app):
 
         scheduler.add_job(fetch_freehire, "interval", hours=freehire["interval_hours"],
                           id="freehire", max_instances=1, coalesce=True)
+    watchlist = load_watchlist()
+    if watchlist["enabled"]:
+        def fetch_boards():
+            with closing(sqlite3.connect(DB_PATH, timeout=60)) as conn:
+                BoardsSource(config).fetch(conn)
+
+        scheduler.add_job(fetch_boards, "interval", hours=watchlist["interval_hours"],
+                          id="watchlist", max_instances=1, coalesce=True)
+    discovery = {**DISCOVERY_DEFAULTS, **config.get("discovery", {})}
+    if discovery["enabled"]:
+        def run_discovery():
+            with closing(sqlite3.connect(DB_PATH, timeout=60)) as conn:
+                discover_boards(config, conn)
+
+        scheduler.add_job(run_discovery, "interval", days=discovery["interval_days"],
+                          id="board-discovery", max_instances=1, coalesce=True)
     scheduler.start()
     _routes._SCHEDULER_ACTIVE = True
     atexit.register(scheduler.shutdown)

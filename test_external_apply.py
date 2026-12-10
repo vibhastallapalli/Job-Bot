@@ -6,6 +6,10 @@ an application is filled, which is what breaks silently when selectors or
 hosts are edited.
 """
 
+from test_support import assert_test_db
+
+assert_test_db()
+
 from modules.browser.browser_automation import ApplicationBot, _ats_for, _MODAL
 
 

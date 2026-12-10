@@ -153,8 +153,20 @@ def dashboard():
             "FROM llm_usage WHERE date(created_at, 'localtime') >= ?", (start.isoformat(),)
         ).fetchone()
 
+    source_runs = db.execute("""
+        WITH latest AS (SELECT source, MAX(id) AS id FROM source_runs GROUP BY source),
+        sources AS (SELECT source FROM latest UNION SELECT source FROM source_pauses)
+        SELECT s.source, r.finished_at, r.status, r.requested, r.returned, r.inserted,
+               r.http_errors, r.capped, r.note, r.est_cost, p.reason AS pause_reason
+        FROM sources s
+        LEFT JOIN latest l ON l.source=s.source
+        LEFT JOIN source_runs r ON r.id=l.id
+        LEFT JOIN source_pauses p ON p.source=s.source
+        ORDER BY (p.source IS NULL), s.source
+    """).fetchall()
     return render_template(
         "templates_index.html",
+        source_runs=source_runs,
         llm_totals=llm_totals,
         stats=stats,
         recent_jobs=recent_jobs,
@@ -172,6 +184,17 @@ def dashboard():
         funnel_stages=_funnel_stages,
         trend_days=_trend_days,
     )
+
+
+@main_bp.post("/sources/clear-pause")
+def clear_source_pause():
+    origin = request.headers.get("Origin")
+    if origin and origin != request.host_url.rstrip("/"):
+        return "", 403
+    db = get_db()
+    with db:
+        db.execute("DELETE FROM source_pauses WHERE source=?", (request.form.get("source"),))
+    return redirect(url_for("main.dashboard"))
 
 
 # ── Jobs list ──────────────────────────────────────────────────────────────
@@ -351,6 +374,7 @@ def export_jobs_csv():
 @main_bp.route("/jobs/scrape", methods=["POST"])
 def scrape_jobs():
     from modules.jobs.jobs_freehire import DEFAULTS
+    from modules.jobs.jobs_watchlist import load_watchlist
 
     global _SCRAPE_IN_PROGRESS
     if _SCRAPE_IN_PROGRESS:
@@ -361,9 +385,11 @@ def scrape_jobs():
     li_cfg = config.get("linkedin", {})
     freehire_enabled = config.get("freehire", {}).get("enabled", DEFAULTS["enabled"])
 
+    api_enabled = freehire_enabled or load_watchlist()["enabled"]
+
     # Browser automation got the LinkedIn account flagged.
     linkedin_enabled = li_cfg.get("automation_enabled", False)
-    if not linkedin_enabled and not freehire_enabled:
+    if not linkedin_enabled and not api_enabled:
         message = "LinkedIn scraping is disabled (linkedin.automation_enabled is false)."
         log_event(get_db(), "WARNING", "scraper", message)
         flash(message, "warning")
@@ -376,7 +402,7 @@ def scrape_jobs():
             "Enter your email and password in Settings first.",
             "warning",
         )
-        if not freehire_enabled:
+        if not api_enabled:
             return redirect(url_for("main.settings"))
         include_linkedin = False
 

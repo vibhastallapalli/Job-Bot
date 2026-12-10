@@ -1,0 +1,217 @@
+{
+  "enabled": true,
+  "interval_hours": 6,
+  "max_boards_per_run": 120,
+  "boards": [
+    {
+      "ats": "greenhouse",
+      "token": "stripe",
+      "name": "Stripe",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058116+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "databricks",
+      "name": "Databricks",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058633+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "robinhood",
+      "name": "Robinhood",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058650+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "airbnb",
+      "name": "Airbnb",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058658+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "figma",
+      "name": "Figma",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058667+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "cloudflare",
+      "name": "Cloudflare",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058673+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "twilio",
+      "name": "Twilio",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058679+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "roblox",
+      "name": "Roblox",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058684+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "pinterest",
+      "name": "Pinterest",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058690+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "affirm",
+      "name": "Affirm",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058699+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "point72",
+      "name": "Point72",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058705+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "janestreet",
+      "name": "Jane Street",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058712+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "drweng",
+      "name": "DRW",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058721+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "imc",
+      "name": "IMC",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058726+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "sofi",
+      "name": "SoFi",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058734+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "duolingo",
+      "name": "Duolingo",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058739+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "datadog",
+      "name": "Datadog",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058745+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "mongodb",
+      "name": "MongoDB",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058756+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "lyft",
+      "name": "Lyft",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058761+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "okta",
+      "name": "Okta",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058787+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "samsara",
+      "name": "Samsara",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058792+00:00"
+    },
+    {
+      "ats": "greenhouse",
+      "token": "coinbase",
+      "name": "Coinbase",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058799+00:00"
+    },
+    {
+      "ats": "lever",
+      "token": "palantir",
+      "name": "Palantir",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058811+00:00"
+    },
+    {
+      "ats": "ashby",
+      "token": "ramp",
+      "name": "Ramp",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058822+00:00"
+    },
+    {
+      "ats": "ashby",
+      "token": "notion",
+      "name": "Notion",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058827+00:00"
+    },
+    {
+      "ats": "ashby",
+      "token": "openai",
+      "name": "OpenAI",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058833+00:00"
+    },
+    {
+      "ats": "ashby",
+      "token": "plaid",
+      "name": "Plaid",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058838+00:00"
+    },
+    {
+      "ats": "ashby",
+      "token": "benchling",
+      "name": "Benchling",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058847+00:00"
+    },
+    {
+      "ats": "smartrecruiters",
+      "token": "BoschGroup",
+      "name": "Bosch Group",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058856+00:00"
+    },
+    {
+      "ats": "smartrecruiters",
+      "token": "Ubisoft2",
+      "name": "Ubisoft",
+      "discovered_via": "seed",
+      "added_at": "2026-12-10T19:31:57.058864+00:00"
+    }
+  ]
+}
