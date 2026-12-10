@@ -92,8 +92,8 @@ def score_job(config, job, resume, db=None):
                 result = chat_json(prompt, config, tier="cheap", max_tokens=300, usage=usage)
                 if _valid(result):
                     score, reasons, family = result["score"], result["reasons"], result["role_family"]
-            except AIError:
-                pass
+            except (AIError, TypeError, KeyError, ValueError):
+                pass   # keep the keyword score
             finally:
                 record_usage(db, job.get("id"), "fit", usage)
 

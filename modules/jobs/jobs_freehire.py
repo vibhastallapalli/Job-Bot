@@ -256,8 +256,16 @@ class FreehireSource:
             except (OSError, ValueError) as exc:
                 logger.warning("Freehire fit scoring skipped: %s", exc)
             else:
-                inserted = [score_job(self.config, job, resume, db) for job in inserted]
+                inserted = [self._score(job, resume, db) for job in inserted]
         return inserted
+
+    def _score(self, job, resume, db):
+        # One bad job must not stop the rest of the batch from being scored.
+        try:
+            return score_job(self.config, job, resume, db)
+        except Exception as exc:
+            logger.warning("Freehire scoring failed for %s: %s", job.get("external_id"), exc)
+            return job
 
     def summary(self):
         fields = ("fetched", "passed_filters", "duplicates", "inserted", "ats_urls", "search_errors")

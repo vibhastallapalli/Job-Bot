@@ -42,7 +42,7 @@ PLAN = {
     "experience": [{"id": "exp1", "bullets": ["exp1.b1", "exp1.b0"]},
                    {"id": "exp0", "bullets": ["exp0.x0", "exp0.b1"]}],
     "projects": [{"id": "proj0", "bullets": ["proj0.b0", "proj0.b1"]}],
-    "skills": {"skill:Mapping": ["QGIS"], "skill:Tools": ["SQLite", "Python"]},
+    "skills": {"skill:Mapping": ["QGIS"], "skill:Tools": ["SQLite", "Python", "SQL"]},
 }
 JOB = {"id": 1, "title": "Data Intern", "description": "Python SQL Python SQL"}
 GOOD = {"score": 91, "reasons": ["SQL and Python"], "role_family": "data"}
@@ -51,6 +51,7 @@ GOOD = {"score": 91, "reasons": ["SQL and Python"], "role_family": "data"}
 def check_plans():
     catalog = tailor._catalog(BASE)
     for bad in ({"education": []}, {"skills": {"skill:Tools": ["Invented language"]}},
+                {"skills": {"skill:Mapping": ["QGIS"], "skill:Tools": ["SQLite", "Python"]}},
                 {"experience": PLAN["experience"][:1]}, {"projects": [{"id": "unknown", "bullets": []}]},
                 *({"projects": [{"id": "proj0", "bullets": ids}]} for ids in (
                     ["proj0.b0", "proj0.v0"], ["proj0.v0", "proj0.v1"],
@@ -73,7 +74,7 @@ def check_plans():
     ]
     assert out["projects"] == BASE["projects"]
     assert out["education"] == BASE["education"]
-    assert list(out["skills"].items()) == [("Mapping", "QGIS"), ("Tools", "SQLite, Python")]
+    assert list(out["skills"].items()) == [("Mapping", "QGIS"), ("Tools", "SQLite, Python, SQL")]
     with patch("modules.ai.ai_client.requests.post") as post:
         fallback = tailor.tailor(BASE, JOB, {})
         post.assert_not_called()

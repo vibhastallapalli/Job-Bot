@@ -797,8 +797,14 @@ def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
                         latest = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
                         if not latest or latest["status"] == "low_fit":
                             # Scored late: the job was never really attempted.
-                            conn.execute("UPDATE jobs SET attempts=MAX(attempts-1, 0) WHERE id=?", (job_id,))
-                            conn.execute("UPDATE daily_stats SET attempts=MAX(attempts-1, 0) WHERE date=?", (today,))
+                            # Only refund the attempt this worker counted, and only once.
+                            refunded = conn.execute(
+                                "UPDATE jobs SET attempts=attempts-1 WHERE id=? AND attempts=?",
+                                (job_id, attempts),
+                            ).rowcount
+                            if refunded:
+                                conn.execute("UPDATE daily_stats SET attempts=MAX(attempts-1, 0) WHERE date=?",
+                                             (today,))
                             conn.commit()
                             return
 

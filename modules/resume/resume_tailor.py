@@ -88,6 +88,8 @@ def _validate(plan, catalog):
     for sid, items in chosen.items():
         if sid not in skills or not _unique_strings(items) or any(i not in skills[sid] for i in items):
             raise AIError("Invalid skill selection")
+    if not any(len(items) >= 3 for items in chosen.values()):
+        raise AIError("Plan keeps no skill category with at least 3 items")
 
 
 def _fallback(resume, catalog, weights):
@@ -152,7 +154,8 @@ def _select(resume, job, config, catalog, weights, usage):
         plan = chat_json(prompt, config, tier=tier, max_tokens=1200, usage=usage)
         _validate(plan, catalog)
         return plan
-    except AIError:
+    except (AIError, TypeError, KeyError, ValueError, AttributeError):
+        # Any malformed reply falls back; it must never cost the application.
         return _fallback(resume, catalog, weights)
 
 
@@ -231,6 +234,9 @@ def build_for_job(config: dict, job: dict, db_conn=None) -> str | None:
     try:
         base = load_resume(resume_cfg.get("data"))
         job = score_job(config, job, base, db_conn)
+        if job.get("status") == "low_fit":
+            _log(db_conn, "INFO", f"Skipped resume for low-fit job {job['id']}")
+            return None
         weights = job_weights(job, vocabulary(base))
         if not os.path.isfile(cached):
             os.makedirs(compiler.output_dir, exist_ok=True)
