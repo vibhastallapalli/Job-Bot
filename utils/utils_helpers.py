@@ -13,13 +13,29 @@ import json
 import os
 import re
 
+from dotenv import load_dotenv
+
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "config.json")
 
 
-def load_config(path: str = CONFIG_PATH) -> dict:
+def load_config(path: str = CONFIG_PATH, *, use_env: bool = True) -> dict:
+    load_dotenv()
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        config = json.load(f)
+    if use_env:
+        for name, block, key in (
+            ("LLM_API_KEY", "llm", "api_key"),
+            ("ANTHROPIC_API_KEY", "anthropic", "api_key"),
+            ("LINKEDIN_EMAIL", "linkedin", "email"),
+            ("LINKEDIN_PASSWORD", "linkedin", "password"),
+            ("MS_CLIENT_SECRET", "microsoft", "client_secret"),
+            ("FLASK_SECRET_KEY", None, "secret_key"),
+        ):
+            value = os.getenv(name)
+            if value:
+                (config.setdefault(block, {}) if block else config)[key] = value
+    return config
 
 
 def save_config(data: dict, path: str = CONFIG_PATH) -> None:

@@ -5,8 +5,7 @@ answer_question() is called when the static config has no answer for a
 required form field.  It sends the applicant's profile and the specific
 job context to the model and returns a ready-to-paste string.
 
-Goes through modules/ai/ai_client.py (OpenRouter) so the whole project runs
-on one key — config.json -> openrouter.api_key — and one model setting.
+Uses the shared OpenAI-compatible client and the configured mid-tier model.
 
 Field type behaviour:
   select   — the model picks exactly one option from the provided list (verbatim)
@@ -66,6 +65,6 @@ Only answer the question. Do not explain, qualify, or add commentary."""
     try:
         # A one-line form answer needs no room to ramble, and a long reply
         # would not fit the field anyway.
-        return chat(prompt, config, max_tokens=256).strip()
+        return chat(prompt, config, tier="mid", max_tokens=256).strip()
     except AIError:
         return ""

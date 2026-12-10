@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     description     TEXT,
     applicant_count INTEGER,
     easy_apply      INTEGER DEFAULT 0,
+    attempts        INTEGER DEFAULT 0,
     notes           TEXT,
     discovered_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS logs (
 
 CREATE TABLE IF NOT EXISTS daily_stats (
     date    TEXT    PRIMARY KEY,
-    applied INTEGER DEFAULT 0
+    applied INTEGER DEFAULT 0,
+    attempts INTEGER DEFAULT 0
 );
 """

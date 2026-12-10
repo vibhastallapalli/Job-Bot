@@ -27,7 +27,7 @@ MAX_DESC_CHARS = 8000
 
 def tailor(resume: dict, job: dict, config: dict, usage: dict | None = None) -> dict:
     """Return a reordered/filtered copy of `resume` aimed at `job`."""
-    plan = chat_json(_prompt(resume, job), config, usage=usage)
+    plan = chat_json(_prompt(resume, job), config, tier="mid", usage=usage)
     return _apply(resume, plan)
 
 
@@ -53,7 +53,8 @@ def build_for_job(config: dict, job: dict, db_conn=None) -> str | None:
     base = load_resume(resume_cfg.get("data"))
     data, label = base, "base"
 
-    if config.get("openrouter", {}).get("tailor_resume"):
+    legacy = config.get("openrouter", {})
+    if config.get("llm", {}).get("tailor_resume", legacy.get("tailor_resume", False)):
         usage: dict = {}
         try:
             data = tailor(base, job, config, usage=usage)

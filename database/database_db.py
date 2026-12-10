@@ -42,8 +42,20 @@ def migrate_db():
         "ALTER TABLE jobs ADD COLUMN interview_date  TEXT",
         "ALTER TABLE jobs ADD COLUMN starred         INTEGER DEFAULT 0",
         "ALTER TABLE jobs ADD COLUMN apply_url       TEXT",
+        "ALTER TABLE jobs ADD COLUMN attempts        INTEGER DEFAULT 0",
     ]
     conn = sqlite3.connect(DB_PATH)
+    conn.execute("BEGIN IMMEDIATE")
+    if "attempts" not in {row[1] for row in conn.execute("PRAGMA table_info(daily_stats)")}:
+        conn.execute("ALTER TABLE daily_stats ADD COLUMN attempts INTEGER DEFAULT 0")
+        # The old applied counter recorded attempts. Recover submits from their records.
+        conn.execute("UPDATE daily_stats SET attempts=applied, applied=0")
+        conn.execute("""
+            INSERT INTO daily_stats (date, applied)
+            SELECT date(submitted_at, 'localtime'), COUNT(*) FROM applications
+            WHERE submitted_at IS NOT NULL GROUP BY 1
+            ON CONFLICT(date) DO UPDATE SET applied=excluded.applied
+        """)
     for sql in new_columns:
         try:
             conn.execute(sql)

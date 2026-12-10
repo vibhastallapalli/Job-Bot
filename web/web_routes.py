@@ -10,11 +10,12 @@ from flask import (
     url_for, current_app, flash, jsonify,
 )
 from database.database_db import get_db, DB_PATH
+from utils.utils_helpers import log_event
 
 main_bp = Blueprint("main", __name__)
 
 _VALID_STATUSES    = {"discovered", "applied", "interview", "offer", "rejected", "ignored",
-                      "queued", "needs_review"}
+                      "queued", "needs_review", "failed"}
 _SCRAPE_IN_PROGRESS = False   # guarded by GIL; single scrape at a time
 _SCHEDULER_ACTIVE   = False   # set to True once APScheduler is started
 
@@ -201,7 +202,7 @@ def jobs():
 
     counts = {s: db.execute("SELECT COUNT(*) FROM jobs WHERE status=?", (s,)).fetchone()[0]
               for s in ("discovered", "applied", "interview", "rejected", "queued",
-                        "needs_review")}
+                        "needs_review", "failed")}
     counts["all"] = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
 
     dow_rows = db.execute(
@@ -335,6 +336,13 @@ def scrape_jobs():
     config = current_app.config["JOB_BOT"]
     li_cfg = config.get("linkedin", {})
 
+    # Browser automation got the LinkedIn account flagged.
+    if not li_cfg.get("automation_enabled", False):
+        message = "LinkedIn scraping is disabled (linkedin.automation_enabled is false)."
+        log_event(get_db(), "WARNING", "scraper", message)
+        flash(message, "warning")
+        return redirect(url_for("main.jobs"))
+
     if not li_cfg.get("email") or not li_cfg.get("password"):
         flash(
             "LinkedIn credentials are not configured. "
@@ -409,7 +417,7 @@ def scrape_status():
 
 # Easy Apply jobs get submitted end to end; offsite ones get filled and parked
 # in needs_review. Both are worth queueing — only already-handled jobs are not.
-_QUEUEABLE = "status NOT IN ('applied','interview','offer','queued','needs_review')"
+_QUEUEABLE = "status NOT IN ('applied','interview','offer','queued','needs_review','failed')"
 
 
 @main_bp.route("/jobs/queue", methods=["POST"])
@@ -442,7 +450,7 @@ def queue_jobs():
         except ValueError:
             continue
         job = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if job and job["status"] not in ("applied", "interview", "offer", "queued"):
+        if job and job["status"] not in ("applied", "interview", "offer", "queued", "failed"):
             db.execute(
                 "UPDATE jobs SET status='queued', updated_at=CURRENT_TIMESTAMP WHERE id=?",
                 (job_id,),
@@ -462,11 +470,12 @@ def queue_stats():
     today = date.today().isoformat()
     row = db.execute("SELECT applied FROM daily_stats WHERE date=?", (today,)).fetchone()
     applied_today = row["applied"] if row else 0
+    cap = current_app.config["JOB_BOT"].get("limits", {}).get("daily_cap", 12)
     return jsonify({
         "queued": queued,
         "applied_today": applied_today,
-        "remaining_today": max(0, 12 - applied_today),
-        "cap": 12,
+        "remaining_today": max(0, cap - applied_today),
+        "cap": cap,
     })
 
 
@@ -667,6 +676,7 @@ def apply_job(job_id):
 # ── Auto-apply ─────────────────────────────────────────────────────────────
 
 _AUTOMATION_IN_PROGRESS: set = set()   # job IDs currently being automated
+_AUTOMATION_LOCK = threading.Lock()
 
 
 @main_bp.route("/jobs/<int:job_id>/automate", methods=["POST"])
@@ -677,20 +687,15 @@ def automate_job(job_id):
         flash("Job not found.", "error")
         return redirect(url_for("main.jobs"))
 
+    if job["status"] == "failed":
+        flash("This job has exhausted its automatic attempts.", "warning")
+        return redirect(url_for("main.job_detail", job_id=job_id))
+
     if job_id in _AUTOMATION_IN_PROGRESS:
         flash("Automation already running for this job.", "warning")
         return redirect(url_for("main.job_detail", job_id=job_id))
 
     config = current_app.config["JOB_BOT"]
-    li_cfg = config.get("linkedin", {})
-    if not li_cfg.get("email") or not li_cfg.get("password"):
-        flash(
-            "LinkedIn credentials are not configured. "
-            "Enter your email and password in Settings first.",
-            "warning",
-        )
-        return redirect(url_for("main.settings"))
-
     _AUTOMATION_IN_PROGRESS.add(job_id)
     t = threading.Thread(
         target=_automate_worker,
@@ -708,47 +713,81 @@ def automate_job(job_id):
 
 
 def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
-    """Background thread: build this job's resume, then run Easy Apply."""
-    job_id = job["id"]
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    try:
-        if resume_path is None:
-            # Done here, not in the caller: tailoring costs an API call and a
-            # LaTeX run, which must not block the request or the scheduler tick.
-            from modules.resume.resume_tailor import build_for_job
-            resume_path = build_for_job(config, job, conn)
+    """Count and run one automation attempt, retrying failures up to the limit."""
+    from datetime import date
 
-        from modules.browser.browser_automation import ApplicationBot
-        bot    = ApplicationBot(config)
-        result = bot.apply_job(job, conn, resume_path=resume_path)
-        if result.success:
-            conn.execute(
-                "INSERT INTO logs (level, module, message) VALUES ('INFO', 'automation', ?)",
-                (f"Applied to {job['title']} at {job['company']}",),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO logs (level, module, message) VALUES ('WARNING', 'automation', ?)",
-                (f"Auto-apply failed for {job['title']} at {job['company']}: {result.error}",),
-            )
-            # needs_review is a real outcome, not a failure — _external_apply
-            # already set the status and must not be rolled back to discovered.
-            if job.get("status") == "queued" and result.error != "needs_review":
+    job_id = job["id"]
+    limits = config.get("limits", {})
+    daily_cap = limits.get("daily_cap", 12)
+    attempts_cap = limits.get("daily_attempts_cap", 3 * daily_cap)
+    max_attempts = limits.get("max_attempts", 3)
+
+    # Serialize manual and scheduled submissions so both respect the daily cap.
+    try:
+        with _AUTOMATION_LOCK:
+            conn = sqlite3.connect(DB_PATH)
+            conn.row_factory = sqlite3.Row
+            try:
+                today = date.today().isoformat()
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT applied, attempts FROM daily_stats WHERE date=?", (today,)
+                ).fetchone()
+                applied, attempts_today = row if row else (0, 0)
+                current = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                if (not current or current["status"] != job.get("status", current["status"])
+                        or current["attempts"] != job.get("attempts", current["attempts"])
+                        or current["status"] == "failed" or current["attempts"] >= max_attempts
+                        or applied >= daily_cap or attempts_today >= attempts_cap):
+                    return
+
+                attempts = current["attempts"] + 1
+                conn.execute("UPDATE jobs SET attempts=? WHERE id=?", (attempts, job_id))
                 conn.execute(
-                    "UPDATE jobs SET status='discovered', updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                    (job_id,),
+                    "INSERT INTO daily_stats (date, attempts) VALUES (?, 1) "
+                    "ON CONFLICT(date) DO UPDATE SET attempts=attempts+1",
+                    (today,),
                 )
-        conn.commit()
-    except Exception as exc:
-        conn.execute(
-            "INSERT INTO logs (level, module, message) VALUES ('ERROR', 'automation', ?)",
-            (f"Auto-apply error for job {job_id}: {exc}",),
-        )
-        conn.commit()
+                conn.commit()
+
+                try:
+                    if resume_path is None:
+                        from modules.resume.resume_tailor import build_for_job
+                        resume_path = build_for_job(config, dict(current), conn)
+
+                    from modules.browser.browser_automation import ApplicationBot
+                    result = ApplicationBot(config).apply_job(dict(current), conn, resume_path=resume_path)
+                    if result.success or result.error == "needs_review":
+                        return
+                    error = ": ".join(str(part) for part in (result.error, result.notes) if part) or "Application failed"
+                    level = "WARNING"
+                    # Retrying can't help: no ATS URL and LinkedIn automation is off.
+                    if result.error == "linkedin_automation_disabled":
+                        attempts = max_attempts
+                except Exception as exc:
+                    conn.rollback()
+                    error = str(exc) or type(exc).__name__
+                    level = "ERROR"
+
+                if attempts >= max_attempts:
+                    conn.execute(
+                        "UPDATE jobs SET status='failed', "
+                        "notes=COALESCE(NULLIF(notes, '') || char(10), '') || ?, "
+                        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?",
+                        (error, job_id, current["status"]),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE jobs SET status='queued', "
+                        "updated_at=strftime('%Y-%m-%d %H:%M:%f', 'now') "
+                        "WHERE id=? AND status=?",
+                        (job_id, current["status"]),
+                    )
+                log_event(conn, level, "automation", f"Auto-apply failed for job {job_id}: {error}")
+            finally:
+                conn.close()
     finally:
         _AUTOMATION_IN_PROGRESS.discard(job_id)
-        conn.close()
 
 
 # ── Resume ─────────────────────────────────────────────────────────────────
@@ -789,7 +828,7 @@ def settings():
     from utils.utils_helpers import load_config, save_config
 
     if request.method == "POST":
-        cfg = load_config()
+        cfg = load_config(use_env=False)
 
         # Guarantee every top-level section exists before writing into it
         cfg.setdefault("applicant", {})
@@ -798,14 +837,14 @@ def settings():
         cfg.setdefault("microsoft", {})
         cfg.setdefault("browser", {})
         cfg.setdefault("answers", {})
-        cfg.setdefault("openrouter", {})
+        ai = cfg.setdefault("openrouter" if "openrouter" in cfg and "llm" not in cfg else "llm", {})
 
         # AI — one key covers both form answering and resume tailoring
-        cfg["openrouter"]["answer_questions"] = "ai_enabled" in request.form
-        cfg["openrouter"]["tailor_resume"]    = "ai_tailor_resume" in request.form
+        ai["answer_questions"] = "ai_enabled" in request.form
+        ai["tailor_resume"] = "ai_tailor_resume" in request.form
         ai_key = request.form.get("ai_api_key", "").strip()
         if ai_key:
-            cfg["openrouter"]["api_key"] = ai_key
+            ai["api_key"] = ai_key
 
         # Applicant info
         cfg["applicant"]["name"]     = request.form.get("applicant_name", "").strip()
@@ -862,12 +901,12 @@ def settings():
         cfg["browser"]["headless"] = "headless" in request.form
 
         save_config(cfg)
-        current_app.config["JOB_BOT"] = cfg
+        current_app.config["JOB_BOT"] = load_config()
         flash("Settings saved.", "success")
         return redirect(url_for("main.settings"))
 
     # Always read from disk so the form reflects the true persisted state
-    return render_template("templates_settings.html", config=load_config())
+    return render_template("templates_settings.html", config=load_config(use_env=False))
 
 
 # ── Applications history ───────────────────────────────────────────────────
