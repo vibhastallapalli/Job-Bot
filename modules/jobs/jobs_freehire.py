@@ -33,10 +33,15 @@ _last_request = float("-inf")
 _PLACEMENT = re.compile(r"\b(?:intern(?:ship)?s?|co[- ]?op|students?)\b", re.I)
 _SENIOR = re.compile(r"\b(?:senior\b|sr\.|staff\b|lead\b|principal\b|manager\b|director\b|head\s+of\b)", re.I)
 _SEASON = r"(?:summer|fall|autumn|winter|spring)"
-_TERM = re.compile(rf"\b(?:{_SEASON}[\s,'-]*(?:the\s+)?20\d{{2}}|20\d{{2}}[\s,-]*{_SEASON})\b", re.I)
-# "Summer 2027", "2027 Summer", "May 2027", "May-Aug 2027", "May to August 2027".
+_TERM_SEP = r"[\s,\-–—]*"
+_TERM = re.compile(
+    rf"\b(?:{_SEASON}{_TERM_SEP}(?:the\s+)?['’]?(?:20\d{{2}}|\d{{2}})"
+    rf"|20\d{{2}}{_TERM_SEP}{_SEASON})\b", re.I)
 _TARGET_TERM = re.compile(
-    r"\b(?:summer[\s,-]*2027|2027[\s,-]*summer|may\b(?:[\s.,-]+(?:to\s+)?(?:jun|jul|aug)[a-z]*\.?)?[\s,-]*2027)\b", re.I)
+    rf"\b(?:summer(?:\s*/\s*{_SEASON})*{_TERM_SEP}(?:2027|['’]?27)"
+    rf"|2027{_TERM_SEP}(?:{_SEASON}\s*/\s*)*summer|(?-i:S27)"
+    rf"|(?:(?-i:May)|may[\s.,\-–—]+(?:to\s+)?(?:jun(?:e)?|jul(?:y)?|aug(?:ust)?)\.?)"
+    rf"{_TERM_SEP}2027)\b", re.I)
 
 
 class _Description(HTMLParser):
@@ -117,8 +122,12 @@ def _filter_reason(job, description, cutoff, blacklist):
                 return "old_posting"
         except ValueError:
             return "invalid_posted_at"
-    text = f"{title} {description}"
-    if _TERM.search(text) and not _TARGET_TERM.search(text):
+    # A term in prose may refer to a past cohort or an update. Use opening term labels.
+    description = description.lstrip()
+    opening_term = _TERM.match(description)
+    wrong_term = _TERM.search(title) or (
+        opening_term and re.match(r"\s*(?:$|[:.|])", description[opening_term.end():]))
+    if wrong_term and not (_TARGET_TERM.search(title) or _TARGET_TERM.search(description)):
         return "wrong_term"
     return None
 

@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from requests import Request, Response
 
 from database import database_db
-from modules.jobs.jobs_freehire import DEFAULTS, FreehireSource
+from modules.jobs.jobs_freehire import DEFAULTS, FreehireSource, _filter_reason
 from modules.jobs.jobs_scraper import JobScraper
 
 
@@ -35,6 +35,37 @@ def job(slug, title, **changes):
         "source_type": "aggregator", "source": "jobbankca", "enrichment": {},
         **changes,
     }
+
+
+def check_terms():
+    cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+    cases = [
+        # Pair each summer spelling with a wrong term so it must actually match.
+        ("Fall 2026", term, None) for term in (
+            "2027 Summer", "Summer 2027", "Summer-2027", "May-Aug 2027", "May – August 2027",
+            "Spring/Summer 2027", "Summer/Fall 2027", "Summer '27", "Summer 27", "S27",
+        )
+    ] + [
+        ("Fall 2026", "Applicants may start in 2027", "wrong_term"),
+        ("Fall 2026", "you may graduate 2027", "wrong_term"),
+        ("Fall 2026", "As you may, 2027 graduates can apply.", "wrong_term"),
+        ("Fall 2026", "", "wrong_term"),
+        ("2026 Fall", "", "wrong_term"),
+        ("Winter 2027", "", "wrong_term"),
+        ("Fall 2027", "", "wrong_term"),
+        ("Winter ’27", "", "wrong_term"),
+        ("", "Fall 2026: Join our engineering team.", "wrong_term"),
+        ("", "Our Summer 2026 cohort was great", None),
+        ("", "Summer 2026 cohort alumni are welcome to apply", None),
+        ("", "© 2026", None),
+        ("", "Updated Fall 2026", None),
+        ("", "Applicants may start in 2027", None),
+        ("", "you may graduate 2027", None),
+    ]
+    for title, description, expected in cases:
+        result = _filter_reason(job("term", f"Software Intern {title}"), description, cutoff, set())
+        assert result == expected, (title, description, expected, result)
+    print(f"Freehire term cases passed ({len(cases)}).")
 
 
 def check_fetch(conn):
@@ -149,6 +180,7 @@ def check_routes(conn, config):
 
 
 def main():
+    check_terms()
     with TemporaryDirectory() as temp:
         check_migration(Path(temp) / "legacy.db")
         path = Path(temp) / "freehire.db"
