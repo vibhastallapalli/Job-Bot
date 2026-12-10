@@ -6,7 +6,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from utils.utils_helpers import save_config
 
@@ -58,8 +58,12 @@ def board_key(ats, token):
 
 def valid_board(ats, token):
     # Real Ashby/Lever tokens include dots and encoded spaces ("rivianvw.tech", "forward%20financing").
-    return (ats in ATS and isinstance(token, str) and ".." not in token
-            and bool(re.fullmatch(r"[\w-][\w.%-]*", token, re.ASCII)))
+    if not (ats in ATS and isinstance(token, str) and ".." not in token
+            and re.fullmatch(r"(?:[\w-]|%[0-9A-Fa-f]{2})(?:[\w.-]|%[0-9A-Fa-f]{2})*", token, re.ASCII)):
+        return False
+    # Decoded form must not be a dot segment or smuggle path/query delimiters.
+    decoded = unquote(token)
+    return not (set(decoded) & set("/\\?#%") or decoded.startswith(".") or ".." in decoded)
 
 
 def extract_board(url):

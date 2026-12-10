@@ -33,6 +33,10 @@ _MONTH_TERM = re.compile(
     rf"\b(?P<month>{_MONTH})\.?(?:"
     rf"\s+(?P<start_year>20\d{{2}})\b(?:{_MONTH_RANGE}(?:\s+20\d{{2}}\b)?)?"
     rf"|{_MONTH_RANGE}\s+(?P<range_year>20\d{{2}})\b)", re.I)
+# Months after these cues are deadlines, graduation or history, not a start term.
+_NOT_START_CUE = re.compile(
+    r"\b(?:graduat\w*|degrees?|deadlines?|apply|applications?|applying|clos(?:es?|ing)|due|by|before|until|"
+    r"founded|established|since|posted|published|updated|expires?|expected|class\s+of)\b[^.;\n]{0,40}$", re.I)
 _START_TERM = re.compile(rf"\b(?:starts?|begins?|commences?)(?:\s+(?:in|on))?\s+{_TERM.pattern}", re.I)
 
 
@@ -150,7 +154,9 @@ def _filter_reason(job, description, cutoff, blacklist):
     # Season mentions in prose can refer to a past cohort or an update.
     description = description.lstrip()
     opening_term = _TERM.match(description)
-    months = [term for value in (title, description) for term in _MONTH_TERM.finditer(value)]
+    months = [term for value in (title, description) for term in _MONTH_TERM.finditer(value)
+              if not _NOT_START_CUE.search(value[max(0, term.start() - 60):term.start()])
+              and int(term["start_year"] or term["range_year"] or 2027) >= 2026]
     has_term = months or _TERM.search(title) or _START_TERM.search(description) or (
         opening_term and re.match(r"\s*(?:$|[:.|])", description[opening_term.end():]))
     target_month = any(

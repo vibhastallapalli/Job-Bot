@@ -178,12 +178,26 @@ def check_token_shapes():
     for ats, token in (("ashby", "rivianvw.tech"), ("ashby", "forward%20financing"),
                        ("lever", "arcteryx.com"), ("ashby", "Mistral.AI"), ("greenhouse", "stripe")):
         assert valid_board(ats, token), token
-    for token in ("..", "a/../b", "../x", ".hidden", "a/b", "a b", "", "a?x=1"):
+    for token in ("..", "a/../b", "../x", ".hidden", "a/b", "a b", "", "a?x=1", ".", "%2e%2e", "%2e", "a%2Fb", "a%5Cb", "a%3Fb", "a%23b", "a%", "a%zz", "a%25b", "a\\b", "a#b", "é", "a\n"):
         assert not valid_board("ashby", token), token
+
+
+def check_month_terms_ignore_deadlines():
+    from datetime import datetime, timezone
+    from modules.jobs.jobs_common import _filter_reason
+    cutoff = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    job = dict(title="Software Engineer Intern", external_id="x")
+    for text in ("Graduating May 2028 or later", "Applications close December 2026.",
+                 "Must graduate by April 2027", "Founded in March 2015", "Fall 2026 application deadline",
+                 "Apply by January 2027 for Summer 2027", "8-month co-op May-Dec 2027"):
+        assert _filter_reason(job, text, cutoff, set()) is None, text
+    for text in ("Starts January 2027", "Start date: Sept. 2026"):
+        assert _filter_reason(job, text, cutoff, set()) == "wrong_term", text
 
 
 if __name__ == "__main__":
     init_db()
+    check_month_terms_ignore_deadlines()
     check_token_shapes()
     check_untrusted_urls()
     with closing(sqlite3.connect(DB)) as conn, patch("modules.jobs.jobs_health.time.sleep"):
