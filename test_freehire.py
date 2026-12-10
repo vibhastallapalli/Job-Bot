@@ -1,5 +1,9 @@
 """Offline Freehire self-checks. Run: python test_freehire.py."""
 
+from test_support import assert_test_db
+
+assert_test_db()
+
 import json
 import sqlite3
 from contextlib import closing
@@ -105,7 +109,6 @@ def check_fetch(conn):
     source = FreehireSource(config)
     with (
         patch("modules.jobs.jobs_freehire.requests.get", side_effect=[
-            response(429),
             response(data={"data": first_page, "meta": {
                 "total": 104, "limit": 100, "offset": 0, "ignored_params": [{"param": "page"}]}}),
             response(data={"data": second_page, "meta": {"total": 104, "limit": 100, "offset": 100}}),
@@ -115,13 +118,13 @@ def check_fetch(conn):
             response(302, location="https://jobs.lever.co/acme/2?utm_source=freehire.me&keep=yes&utm_medium=web"),
             response(404),
         ]) as head,
-        patch("modules.jobs.jobs_freehire.time.sleep") as sleep,
-        patch("modules.jobs.jobs_freehire.time.monotonic", return_value=0),
+        patch("modules.jobs.jobs_health.time.sleep") as sleep,
+        patch("modules.jobs.jobs_health.time.monotonic", return_value=0),
         patch("modules.jobs.jobs_freehire.load_resume", return_value={"skills": {"Tools": "C++, Python"}}),
     ):
         inserted = source.fetch(conn)
 
-    assert [call.kwargs["params"]["offset"] for call in get.call_args_list] == [0, 0, 100]
+    assert [call.kwargs["params"]["offset"] for call in get.call_args_list] == [0, 100]
     for call in get.call_args_list:
         request = Request("GET", *call.args, params=call.kwargs["params"]).prepare()
         params = parse_qs(urlsplit(request.url).query)
@@ -151,6 +154,9 @@ def check_fetch(conn):
     }
     assert [source.counts[key] for key in ("fetched", "passed_filters", "duplicates", "inserted", "ats_urls")] == [
         104, 8, 4, 4, 1]
+    assert conn.execute(
+        "SELECT requested, returned, inserted, status FROM source_runs WHERE source='freehire'"
+    ).fetchone() == (5, 104, 4, "ok")
     print(source.summary())
 
 

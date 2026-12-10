@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from modules.jobs.jobs_freehire import DEFAULTS
+from modules.jobs.jobs_watchlist import load_watchlist
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,11 @@ class JobScraper:
         js = config.get("job_search", {})
         self.keywords  = js.get("keywords", [])
         self.locations = js.get("locations", [])
-        self.sources   = [source for source in js.get("sources", []) if source != "freehire"]
+        self.sources   = [source for source in js.get("sources", []) if source not in {"freehire", "watchlist"}]
         if config.get("freehire", {}).get("enabled", DEFAULTS["enabled"]):
             self.sources.append("freehire")
+        if load_watchlist()["enabled"]:
+            self.sources.append("watchlist")
         self.blacklist = set(js.get("blacklisted_companies", []))
         self.db = db_conn
 
@@ -112,7 +115,14 @@ class JobScraper:
     def _fetch_freehire(self) -> list[JobListing]:
         from modules.jobs.jobs_freehire import FreehireSource
 
-        jobs = FreehireSource(self._config).fetch(self.db)
+        return self._board_listings(FreehireSource(self._config).fetch(self.db))
+
+    def _fetch_watchlist(self) -> list[JobListing]:
+        from modules.jobs.jobs_boards import BoardsSource
+        return self._board_listings(BoardsSource(self._config).fetch(self.db))
+
+    @staticmethod
+    def _board_listings(jobs):
         return [
             JobListing(url=j["url"], title=j["title"], company=j["company"],
                        location=j["location"], source=j["source"], description=j["description"])

@@ -1,4 +1,8 @@
 """Regression checks from review. Run: python test_review_fixes.py."""
+
+from test_support import assert_test_db
+
+assert_test_db()
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -117,9 +121,12 @@ def check_low_fit_and_fallbacks():
     with patch.object(tailor, "chat_json", side_effect=ai_client.AIError("bad")):
         assert tailor._select(resume, {"id": 1, "kw_score": 90}, {}, catalog, {}, {}) == \
             tailor._fallback(resume, catalog, {})
-    from modules.jobs.jobs_freehire import FreehireSource
-    with patch("modules.jobs.jobs_freehire.score_job", side_effect=sqlite3.OperationalError("locked")):
-        assert FreehireSource({})._score({"external_id": "x"}, resume, None) == {"external_id": "x"}
+    from modules.jobs.jobs_common import score_jobs
+    jobs = [{"external_id": "x"}, {"external_id": "y"}]
+    with patch("modules.jobs.jobs_common.score_job",
+               side_effect=[sqlite3.OperationalError("locked"), {"external_id": "y", "kw_score": 30}]):
+        result = score_jobs({}, jobs.copy(), None, resume_loader=lambda _: resume)
+    assert result == [jobs[0], {"external_id": "y", "kw_score": 30}]
     print("  ok  low-fit jobs get no PDF; odd model or DB errors fall back instead of aborting")
 
 

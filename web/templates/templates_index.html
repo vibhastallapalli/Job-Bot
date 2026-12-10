@@ -52,6 +52,39 @@
   </div>
 </div>
 
+{% if source_runs %}
+<div class="card">
+  <div class="card__header"><span class="card__title">Sources</span></div>
+  <div class="table-wrap" style="max-height:24rem;overflow:auto">
+    <table>
+      <thead><tr>
+        <th>Source</th><th>Last run</th><th>Status</th><th>Requested</th>
+        <th>Returned</th><th>Inserted</th><th>HTTP errors</th><th>Capped</th><th>Est. cost</th><th>Pause</th>
+      </tr></thead>
+      <tbody>
+        {% for run in source_runs %}
+        <tr>
+          <td>{{ run.source }}</td><td>{{ run.finished_at | fmtdt }}</td>
+          <td title="{{ run.note or '' }}">{{ run.status or 'paused' }}</td>
+          <td>{{ run.requested if run.requested is not none else '—' }}</td><td>{{ run.returned if run.returned is not none else '—' }}</td><td>{{ run.inserted if run.inserted is not none else '—' }}</td>
+          <td>{{ run.http_errors if run.http_errors is not none else '—' }}</td><td>{{ ('Yes' if run.capped else 'No') if run.capped is not none else '—' }}</td>
+          <td>{{ ("$%.3f"|format(run.est_cost)) if run.est_cost is not none else "—" }}</td>
+          <td>
+            {% if run.pause_reason %}
+            <form method="POST" action="{{ url_for('main.clear_source_pause') }}">
+              <input type="hidden" name="source" value="{{ run.source }}">
+              <button type="submit" class="btn btn--ghost btn--sm" title="{{ run.pause_reason }}">Clear pause</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 <div class="card scrape-tl">
   <div class="card__header">
     <span class="card__title">Scrape History</span>

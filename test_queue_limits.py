@@ -1,5 +1,9 @@
 """Offline queue and daily limit checks. Run: python test_queue_limits.py."""
 
+from test_support import assert_test_db
+
+assert_test_db()
+
 import sqlite3
 from contextlib import closing
 from pathlib import Path

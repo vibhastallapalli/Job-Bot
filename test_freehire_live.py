@@ -1,5 +1,9 @@
 """One-query Freehire smoke test with a fresh temporary SQLite database."""
 
+from test_support import assert_test_db
+
+assert_test_db()
+
 import sqlite3
 from contextlib import closing
 from pathlib import Path

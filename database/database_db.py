@@ -34,9 +34,11 @@ def migrate_db():
     are upgraded automatically on app start.  Each ALTER TABLE is wrapped
     in a try/except because SQLite has no IF NOT EXISTS for columns.
     """
-    from database.database_models import LLM_USAGE_SCHEMA
+    from database.database_models import LLM_USAGE_SCHEMA, SOURCE_SCHEMA
 
     new_columns = [
+        "ALTER TABLE jobs ADD COLUMN posted_at TEXT",
+        "ALTER TABLE jobs ADD COLUMN posted_at_source TEXT NOT NULL DEFAULT 'unknown'",
         "ALTER TABLE jobs ADD COLUMN description     TEXT",
         "ALTER TABLE jobs ADD COLUMN applicant_count INTEGER",
         "ALTER TABLE jobs ADD COLUMN easy_apply      INTEGER DEFAULT 0",
@@ -73,6 +75,11 @@ def migrate_db():
         except sqlite3.OperationalError:
             pass   # Column already exists
     conn.commit()
+    conn.executescript(SOURCE_SCHEMA)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if "est_cost" not in {row[1] for row in conn.execute("PRAGMA table_info(source_runs)")}:
+            conn.execute("ALTER TABLE source_runs ADD COLUMN est_cost REAL")
     conn.close()
 
 
