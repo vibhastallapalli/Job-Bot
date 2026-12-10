@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from flask import Flask
+
 import app
 from database import database_db
 from modules.browser import browser_automation as browser
@@ -95,6 +97,39 @@ def check_limits():
             assert conn.execute("SELECT applied, attempts FROM daily_stats").fetchone() == (1, 5)
             assert conn.execute("SELECT COUNT(*) FROM applications").fetchone() == (1,)
             print("  ok  daily submit cap counts only recorded submissions")
+
+            routes = Flask(__name__)
+            routes.secret_key = "test"
+            routes.register_blueprint(web_routes.main_bp)
+            routes.teardown_appcontext(database_db.close_db)
+            client = routes.test_client()
+
+            def bulk_status(status):
+                response = client.post("/jobs/bulk/status", data={"status": status, "job_ids": first})
+                assert response.status_code == 302
+
+            bulk_status("failed")
+            assert job(first)[:2] == ("failed", 3)
+            bulk_status("queued")
+            assert job(first)[:2] == ("queued", 0)
+            print("  ok  bulk requeue resets exhausted attempts")
+
+            conn.execute("UPDATE jobs SET status='ignored' WHERE id=?", (fourth,))
+            conn.execute("UPDATE jobs SET attempts=2 WHERE id=?", (first,))
+            conn.commit()
+            limits["daily_cap"] = 2
+
+            def requeue_during_attempt(row, db, **kwargs):
+                assert job(first)[:2] == ("queued", 3)
+                response = client.post(f"/jobs/{first}/status", data={"status": "queued"})
+                assert response.status_code == 302
+                return SimpleNamespace(success=False, error="form_incomplete", notes="test failure")
+
+            apply_job.side_effect = requeue_during_attempt
+            tick()
+            assert job(first)[:2] == ("queued", 0)
+            assert conn.execute("SELECT applied, attempts FROM daily_stats").fetchone() == (1, 6)
+            print("  ok  an in-flight failure keeps the user's fresh retry budget")
 
 
 if __name__ == "__main__":

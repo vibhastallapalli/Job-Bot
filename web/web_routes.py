@@ -502,8 +502,9 @@ def bulk_status():
         except ValueError:
             continue
         db.execute(
-            "UPDATE jobs SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (status, job_id),
+            "UPDATE jobs SET status=?, attempts=CASE WHEN ?='failed' THEN attempts ELSE 0 END, "
+            "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (status, status, job_id),
         )
         updated += 1
     db.commit()
@@ -756,6 +757,7 @@ def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
                 )
                 conn.commit()
 
+                terminal_failure = False
                 try:
                     if resume_path is None:
                         from modules.resume.resume_tailor import build_for_job
@@ -768,26 +770,26 @@ def _automate_worker(config: dict, job: dict, resume_path=None) -> None:
                     error = ": ".join(str(part) for part in (result.error, result.notes) if part) or "Application failed"
                     level = "WARNING"
                     # Retrying can't help: no ATS URL and LinkedIn automation is off.
-                    if result.error == "linkedin_automation_disabled":
-                        attempts = max_attempts
+                    terminal_failure = result.error == "linkedin_automation_disabled"
                 except Exception as exc:
                     conn.rollback()
                     error = str(exc) or type(exc).__name__
                     level = "ERROR"
 
-                if attempts >= max_attempts:
+                # A user can reset the retry budget while this attempt is running.
+                if terminal_failure or attempts >= max_attempts:
                     conn.execute(
                         "UPDATE jobs SET status='failed', "
                         "notes=COALESCE(NULLIF(notes, '') || char(10), '') || ?, "
-                        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?",
-                        (error, job_id, current["status"]),
+                        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=? AND attempts=?",
+                        (error, job_id, current["status"], attempts),
                     )
                 else:
                     conn.execute(
                         "UPDATE jobs SET status='queued', "
                         "updated_at=strftime('%Y-%m-%d %H:%M:%f', 'now') "
-                        "WHERE id=? AND status=?",
-                        (job_id, current["status"]),
+                        "WHERE id=? AND status=? AND attempts=?",
+                        (job_id, current["status"], attempts),
                     )
                 log_event(conn, level, "automation", f"Auto-apply failed for job {job_id}: {error}")
             finally:
