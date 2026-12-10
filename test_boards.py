@@ -17,6 +17,7 @@ assert_test_db()
 from app import create_app
 from database.database_db import init_db
 from modules.jobs.jobs_boards import BoardsSource, _board_locations
+from modules.jobs.jobs_common import _filter_reason, is_placement, title_reason
 from modules.jobs.jobs_discovery import discover_boards
 from modules.jobs.jobs_freehire import FreehireSource
 from modules.jobs.jobs_watchlist import extract_board, load_watchlist
@@ -536,6 +537,123 @@ def check_host_pacing(db):
     print("ATS requests are spaced per host without delaying the other host.")
 
 
+def check_live_filter_regressions():
+    cases = [
+        ("January 2027 Geology Co-op", "", "wrong_term"),
+        ("January 2027 Mining Engineering Co-op", "", "wrong_term"),
+        ("Software Engineering Intern - Applications, Infotainment & Mobile (May - December 2027)", "", None),
+        ("IT Intern (May 2027) (4 - 8 months)", "", None),
+        ("Data Engineer Intern (Summer 2027)", "", None),
+        ("Software Engineer, Intern (Summer 2027) - TOR", "", None),
+        ("Mechanical Engineer Intern - Winter", "", None),
+        ("Software Engineer Intern, Fall 2027", "", "wrong_term"),
+        ("Co-op (Sept - Dec 2027)", "", "wrong_term"),
+        ("Intern (Jan-Apr 2027 or May-Aug 2027)", "", None),
+        ("Intern (Jan–Apr 2027)", "", "wrong_term"),
+        ("Intern (January - April 2027)", "", "wrong_term"),
+        ("Intern (September to December 2027)", "", "wrong_term"),
+        ("Intern (Sep.–Dec. 2027)", "", "wrong_term"),
+        ("Intern (May–December 2027)", "", None),
+        ("Intern (January to May 2027)", "", "wrong_term"),
+        ("Intern (May 2027–January 2028)", "", None),
+        ("Intern - January", "Apply by March.", None),
+        ("Intern", "", None),
+        ("Intern (Winter 2027)", "", "wrong_term"),
+        ("Intern (Spring 2027)", "", "wrong_term"),
+        ("Intern (Summer 2026)", "", "wrong_term"),
+        ("Intern (January 2028)", "", "wrong_term"),
+        ("Intern (May 2026)", "", "wrong_term"),
+        ("Intern", "This 4-month co-op starts in January 2027", "wrong_term"),
+        ("Intern", "This 4-month co-op starts in Spring 2027", "wrong_term"),
+        ("Intern (Jan 2027)", "The other cohort starts in July 2027.", None),
+        ("Intern (Jan 2027 or Jun 2027)", "", None),
+        ("Intern (Jan 2027 or August 2027)", "", None),
+        ("Intern (Jan 2027 or Summer 2027)", "", None),
+    ]
+    for title, description, expected in cases:
+        actual = _filter_reason(job("term", title), description, TODAY, set())
+        assert actual == expected, (title, description, expected, actual)
+
+    senior_titles = [
+        "(INTERNAL) VP, Co-op Marketing", "Co-op Marketing Manager", "Student Success Manager",
+        *[f"{role}, Intern Programs" for role in (
+            "V.P.", "Vice President", "SVP", "EVP", "Chief", "Partner", "Principal",
+            "Head", "Head of Research", "Director", "Senior Director", "Managers",
+        )],
+    ]
+    for title in senior_titles:
+        assert title_reason(title) == "senior_title" and not is_placement(title), title
+    for title in ("Marketing Co-op", "Co-op Student, Marketing", "Internal Audit Intern"):
+        assert title_reason(title) is None and is_placement(title), title
+    assert title_reason("Internal Audit") == "non_intern"
+    print(f"Live filter regressions passed ({len(cases)} term and {len(senior_titles) + 4} title cases).")
+
+
+def check_sr_detail_limits(db):
+    def posting(id, name="Data Intern", country="CA"):
+        return {"id": id, "name": name, "location": {"country": country}}
+
+    listings = [
+        posting("senior", "Co-op Marketing Manager"), posting("foreign", country="GB"),
+        posting("gone"), posting("winter"), posting("summer", "Data Intern (Jan 2027)"),
+        posting("over-cap"),
+    ]
+    sections = {
+        "companyDescription": {"text": "<p>Acme &amp; Co.</p>"},
+        "jobDescription": {"text": "<p>Build data pipelines.</p>"},
+        "qualifications": {"text": "<p>Learn SQL.</p>"},
+        "additionalInformation": {"text": "<p>This co-op starts in May 2027.</p>"},
+    }
+    base = "https://api.smartrecruiters.com/v1/companies/"
+    write_watchlist([{**board("smartrecruiters", token), "last_status": "ok"}
+                     for token in ("detail-first", "detail-second")])
+    calls = []
+
+    def get(url, *, params=None, **kwargs):
+        if params is not None:
+            assert url == base + "detail-first/postings" or url == base + "detail-second/postings"
+            return response(data={"totalFound": len(listings), "content": listings})
+        calls.append(url)
+        id = url.rsplit("/", 1)[1]
+        if id == "gone":
+            return response(404)
+        if id == "winter":
+            return response(data={"jobAd": {"sections": {
+                "jobDescription": {"text": "<p>This 4-month co-op starts in January 2027.</p>"},
+            }}})
+        assert id == "summer", url
+        return response(data={"jobAd": {"sections": sections}})
+
+    assert BoardsSource(CONFIG).sr_detail_cap == 50
+    source = BoardsSource({**CONFIG, "watchlist": {"sr_detail_cap": 3}})
+    with patch("requests.get", side_effect=get):
+        saved = source.fetch(db)
+    assert calls == [base + f"{token}/postings/{id}" for token in ("detail-first", "detail-second")
+                     for id in ("gone", "winter", "summer")]
+    assert [job["external_id"] for job in saved] == [
+        "smartrecruiters:detail-first:summer", "smartrecruiters:detail-second:summer"]
+    assert all(job["description"] == (
+        "Acme & Co. Build data pipelines. Learn SQL. This co-op starts in May 2027."
+    ) for job in saved)
+    assert all(counts["requested"] == 4 and counts["capped"] == 1 and counts["wrong_term"] == 1
+               and counts["wrong_location"] == 1 and counts["http_errors"] == 1 and counts["status"] == "ok"
+               for counts in source.counts.values())
+
+    write_watchlist([{**board("smartrecruiters", token), "last_status": "ok"}
+                     for token in ("detail-block", "detail-paused")])
+    with patch("requests.get", side_effect=[
+        response(data={"totalFound": 1, "content": [posting("blocked")]}), response(429),
+    ]) as get:
+        assert source.fetch(db) == []
+    assert [call.args[0] for call in get.call_args_list] == [
+        base + "detail-block/postings", base + "detail-block/postings/blocked"]
+    counts = source.counts["board:smartrecruiters:detail-block"]
+    assert counts["status"] == "blocked" and counts["requested"] == 2
+    assert source.counts["board:smartrecruiters:detail-paused"]["status"] == "paused"
+    assert db.execute("SELECT 1 FROM source_pauses WHERE source='ats:smartrecruiters'").fetchone()
+    print("SmartRecruiters detail terms, section HTML, 404, per-board cap, request counts, and pause passed.")
+
+
 if __name__ == "__main__":
     init_db()
     with (closing(sqlite3.connect(DB)) as conn,
@@ -558,4 +676,6 @@ if __name__ == "__main__":
         check_exa(conn)
         check_rotation_and_import(conn)
         check_host_pacing(conn)
+        check_live_filter_regressions()
+        check_sr_detail_limits(conn)
     print("Board and discovery offline checks passed.")

@@ -3,7 +3,7 @@
 import threading
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -141,7 +141,10 @@ def parse_job(board, raw):
         location = ", ".join(location[key] for key in ("city", "region", "country")
                              if location and location.get(key))
         sections = (raw.get("jobAd") or {}).get("sections") or {}
-        description = description_text(" ".join(section.get("text") or "" for section in sections.values()))
+        description = description_text(" ".join(
+            (sections.get(key) or {}).get("text") or ""
+            for key in ("companyDescription", "jobDescription", "qualifications", "additionalInformation")
+        ))
         posted = raw.get("releasedDate")
     return dict(external_id=f"{ats}:{token}:{job_id}", title=title, company=company,
                 location=location or "", description=description, url=url, apply_url=url,
@@ -160,6 +163,7 @@ class BoardsSource:
         days = config.get("watchlist", {}).get("posted_within_days", 180)
         self.cutoff = datetime.now(timezone.utc) - timedelta(days=days)
         self.countries = config.get("watchlist", {}).get("countries", ["CA", "US"])
+        self.sr_detail_cap = config.get("watchlist", {}).get("sr_detail_cap", 50)
         self.max_pages = settings["max_pages"]
         self.blacklist = {_normalize(name) for name in
                           config.get("job_search", {}).get("blacklisted_companies", [])}
@@ -271,6 +275,7 @@ class BoardsSource:
             return
 
         seen = set()
+        detail_requests = 0
         for term in ("intern", "co-op", "student"):
             offset = 0
             for _ in range(self.max_pages):
@@ -282,12 +287,22 @@ class BoardsSource:
                     if not job_id or job_id in seen or title_reason(raw.get("name")):
                         continue
                     seen.add(job_id)
-                    ref = raw.get("ref") or f"https://{SR_HOST}/v1/companies/{token}/postings/{job_id}"
-                    parts = urlsplit(ref)
-                    if parts.scheme != "https" or parts.netloc != SR_HOST:
-                        raise ValueError("Unexpected SmartRecruiters detail host")
-                    detail = run.request(requests.get, ref, block_source=f"ats:{ats}",
-                                         auth_block_source=run.source)
+                    reason = location_reason(_board_locations(ats, raw), self.countries)
+                    if reason:
+                        run.counts[reason] += 1
+                        continue
+                    if detail_requests >= self.sr_detail_cap:
+                        run.counts["capped"] = 1
+                        return
+                    detail_requests += 1
+                    ref = f"https://{SR_HOST}/v1/companies/{token}/postings/{quote(str(job_id), safe='')}"
+                    try:
+                        detail = run.request(requests.get, ref, block_source=f"ats:{ats}",
+                                             auth_block_source=run.source)
+                    except requests.HTTPError as error:
+                        if error.response is not None and error.response.status_code == 404:
+                            continue
+                        raise
                     location = {**(raw.get("location") or {}), **(detail.get("location") or {})}
                     yield {**raw, **detail, "id": job_id, "location": location}
                 offset += len(jobs)

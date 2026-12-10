@@ -172,8 +172,19 @@ def check_watchlist_defaults():
                                     last_fetched_at=None, last_status="unverified")]
 
 
+def check_token_shapes():
+    from modules.jobs.jobs_watchlist import valid_board
+    # Live Ashby/Lever tokens seen in nana-jobs' board list.
+    for ats, token in (("ashby", "rivianvw.tech"), ("ashby", "forward%20financing"),
+                       ("lever", "arcteryx.com"), ("ashby", "Mistral.AI"), ("greenhouse", "stripe")):
+        assert valid_board(ats, token), token
+    for token in ("..", "a/../b", "../x", ".hidden", "a/b", "a b", "", "a?x=1"):
+        assert not valid_board("ashby", token), token
+
+
 if __name__ == "__main__":
     init_db()
+    check_token_shapes()
     check_untrusted_urls()
     with closing(sqlite3.connect(DB)) as conn, patch("modules.jobs.jobs_health.time.sleep"):
         check_malformed_board_does_not_starve(conn)

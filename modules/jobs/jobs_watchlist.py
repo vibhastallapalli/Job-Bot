@@ -57,7 +57,9 @@ def board_key(ats, token):
 
 
 def valid_board(ats, token):
-    return ats in ATS and isinstance(token, str) and bool(re.fullmatch(r"[\w-]+", token, re.ASCII))
+    # Real Ashby/Lever tokens include dots and encoded spaces ("rivianvw.tech", "forward%20financing").
+    return (ats in ATS and isinstance(token, str) and ".." not in token
+            and bool(re.fullmatch(r"[\w-][\w.%-]*", token, re.ASCII)))
 
 
 def extract_board(url):

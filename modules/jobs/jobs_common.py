@@ -13,7 +13,9 @@ from modules.resume.resume_compiler import load_resume
 logger = logging.getLogger(__name__)
 # Title only: freehire's enrichment.employment_type tags full-time roles as internships.
 _PLACEMENT = re.compile(r"\b(?:intern(?:ship)?s?|co[- ]?op|students?)\b", re.I)
-_SENIOR = re.compile(r"\b(?:senior\b|sr\.|staff\b|lead\b|principal\b|manager\b|director\b|head\s+of\b)", re.I)
+_SENIOR = re.compile(
+    r"\b(?:sr\.?|senior|staff|lead|[se]?v\.?p\.?|vice[\s-]+presidents?|"
+    r"chiefs?|partners?|principals?|heads?|directors?|managers?)\b", re.I)
 _SEASON = r"(?:summer|fall|autumn|winter|spring)"
 _TERM_SEP = r"[\s,\-–—]*"
 _TERM = re.compile(
@@ -21,9 +23,17 @@ _TERM = re.compile(
     rf"|20\d{{2}}{_TERM_SEP}{_SEASON})\b", re.I)
 _TARGET_TERM = re.compile(
     rf"\b(?:summer(?:\s*/\s*{_SEASON})*{_TERM_SEP}(?:2027|['’]?27)"
-    rf"|2027{_TERM_SEP}(?:{_SEASON}\s*/\s*)*summer|(?-i:S27)"
-    rf"|(?:(?-i:May)|may[\s.,\-–—]+(?:to\s+)?(?:jun(?:e)?|jul(?:y)?|aug(?:ust)?)\.?)"
-    rf"{_TERM_SEP}2027)\b", re.I)
+    rf"|2027{_TERM_SEP}(?:{_SEASON}\s*/\s*)*summer|(?-i:S27))\b", re.I)
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_MONTH_RANGE = rf"\s*(?:[-–—]|\bto\b)\s*{_MONTH}\b\.?"
+_MONTH_TERM = re.compile(
+    rf"\b(?P<month>{_MONTH})\.?(?:"
+    rf"\s+(?P<start_year>20\d{{2}})\b(?:{_MONTH_RANGE}(?:\s+20\d{{2}}\b)?)?"
+    rf"|{_MONTH_RANGE}\s+(?P<range_year>20\d{{2}})\b)", re.I)
+_START_TERM = re.compile(rf"\b(?:starts?|begins?|commences?)(?:\s+(?:in|on))?\s+{_TERM.pattern}", re.I)
 
 
 _COUNTRY_ALIASES = {
@@ -137,12 +147,18 @@ def _filter_reason(job, description, cutoff, blacklist):
                 return "old_posting"
         except ValueError:
             return "invalid_posted_at"
-    # A term in prose may refer to a past cohort or an update. Use opening term labels.
+    # Season mentions in prose can refer to a past cohort or an update.
     description = description.lstrip()
     opening_term = _TERM.match(description)
-    wrong_term = _TERM.search(title) or (
+    months = [term for value in (title, description) for term in _MONTH_TERM.finditer(value)]
+    has_term = months or _TERM.search(title) or _START_TERM.search(description) or (
         opening_term and re.match(r"\s*(?:$|[:.|])", description[opening_term.end():]))
-    if wrong_term and not (_TARGET_TERM.search(title) or _TARGET_TERM.search(description)):
+    target_month = any(
+        (term["start_year"] or term["range_year"]) == "2027"
+        and term["month"].lower()[:3] in {"may", "jun", "jul", "aug"}
+        for term in months
+    )
+    if has_term and not (target_month or _TARGET_TERM.search(title) or _TARGET_TERM.search(description)):
         return "wrong_term"
     return None
 
@@ -153,13 +169,13 @@ def title_reason(title):
         return "missing_fields"
     if _SENIOR.search(title):
         return "senior_title"
-    if not is_placement(title):
+    if not _PLACEMENT.search(title):
         return "non_intern"
     return None
 
 
 def is_placement(title):
-    return bool(_PLACEMENT.search(title or ""))
+    return title_reason(title) is None
 
 
 def description_text(html, *, escaped=False):
