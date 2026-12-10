@@ -32,8 +32,11 @@ _last_request = float("-inf")
 # Title only: freehire's enrichment.employment_type tags full-time roles as internships.
 _PLACEMENT = re.compile(r"\b(?:intern(?:ship)?s?|co[- ]?op|students?)\b", re.I)
 _SENIOR = re.compile(r"\b(?:senior\b|sr\.|staff\b|lead\b|principal\b|manager\b|director\b|head\s+of\b)", re.I)
-_TERM = re.compile(r"\b(summer|fall|autumn|winter|spring)\s*[-–]?\s*(20\d{2})\b", re.I)
-_TARGET_TERM = re.compile(r"\b(?:summer|may)\s*[-–]?\s*2027\b", re.I)
+_SEASON = r"(?:summer|fall|autumn|winter|spring)"
+_TERM = re.compile(rf"\b(?:{_SEASON}[\s,'-]*(?:the\s+)?20\d{{2}}|20\d{{2}}[\s,-]*{_SEASON})\b", re.I)
+# "Summer 2027", "2027 Summer", "May 2027", "May-Aug 2027", "May to August 2027".
+_TARGET_TERM = re.compile(
+    r"\b(?:summer[\s,-]*2027|2027[\s,-]*summer|may\b(?:[\s.,-]+(?:to\s+)?(?:jun|jul|aug)[a-z]*\.?)?[\s,-]*2027)\b", re.I)
 
 
 class _Description(HTMLParser):

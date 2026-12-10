@@ -119,7 +119,7 @@ def _start_scheduler(app):
     freehire = {**DEFAULTS, **config.get("freehire", {})}
     if freehire["enabled"]:
         def fetch_freehire():
-            with closing(sqlite3.connect(DB_PATH)) as conn:
+            with closing(sqlite3.connect(DB_PATH, timeout=60)) as conn:
                 FreehireSource(config).fetch(conn)
 
         scheduler.add_job(fetch_freehire, "interval", hours=freehire["interval_hours"],

@@ -391,7 +391,7 @@ def _scrape_worker(config: dict, include_linkedin: bool = True) -> None:
     """Background thread: open own DB connection, run scraper, log result."""
     global _SCRAPE_IN_PROGRESS
     _SCRAPE_IN_PROGRESS = True
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=60)
     conn.row_factory = sqlite3.Row
     try:
         from modules.jobs.jobs_scraper import JobScraper
