@@ -1,6 +1,7 @@
 """Employer watchlist storage and board identity."""
 
 import json
+import logging
 import os
 import re
 import threading
@@ -10,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from utils.utils_helpers import save_config
 
 _LOCK = threading.Lock()
+_LOG = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[2]
 ATS = {"greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters"}
@@ -26,10 +28,20 @@ def load_watchlist():
     except FileNotFoundError:
         with (ROOT / "watchlist.example.json").open(encoding="utf-8") as file:
             watchlist = json.load(file)
-    for board in watchlist["boards"]:
+    watchlist.setdefault("enabled", True)
+    watchlist.setdefault("interval_hours", 6)
+    watchlist.setdefault("max_boards_per_run", 120)
+    boards = []
+    for board in watchlist.get("boards", []):
+        if not isinstance(board, dict) or not board.get("ats") or not board.get("token"):
+            _LOG.warning("Skipping watchlist board missing ats or token")
+            continue
+        board.setdefault("name", board["token"])
         board.setdefault("active", True)
         board.setdefault("last_fetched_at", None)
         board.setdefault("last_status", "unverified")
+        boards.append(board)
+    watchlist["boards"] = boards
     return watchlist
 
 

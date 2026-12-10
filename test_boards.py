@@ -239,7 +239,7 @@ def check_pauses(db):
     captcha._content = b"<html>Verify you are human</html>"
     with patch("app.load_config", return_value={}), patch("app._start_scheduler"):
         client = create_app().test_client()
-    for blocked in (response(403), response(429), captcha):
+    for blocked in (response(429), captcha):
         with patch("requests.get", return_value=blocked) as get:
             first = BoardsSource(CONFIG)
             assert first.fetch(db) == []
@@ -261,7 +261,8 @@ def check_pauses(db):
         assert [call.args[0].split("/")[2] for call in get.call_args_list] == [
             "boards-api.greenhouse.io", "api.lever.co"]
         assert first.counts["board:lever:unaffected"]["status"] == "ok"
-    client.post("/sources/clear-pause", data={"source": "ats:greenhouse"})
+    assert db.execute("SELECT source FROM source_pauses").fetchall() == [("board:greenhouse:blocked-again",)]
+    client.post("/sources/clear-pause", data={"source": "board:greenhouse:blocked-again"})
     with patch("requests.get", return_value=response(429)) as get:
         assert FreehireSource(CONFIG).fetch(db) == []
         assert FreehireSource(CONFIG).fetch(db) == []
@@ -269,7 +270,7 @@ def check_pauses(db):
     assert db.execute("SELECT status FROM source_runs WHERE source='freehire' ORDER BY id DESC").fetchone() == (
         "blocked",)
     client.post("/sources/clear-pause", data={"source": "freehire"})
-    print("403, 429, and verification HTML pause the whole ATS host and clear through POST.")
+    print("Board 403, host 429 and verification HTML pauses clear through POST.")
 
 
 def check_discovery(db):
@@ -501,8 +502,8 @@ def check_rotation_and_import(db):
     expected = [
         ["api.smartrecruiters.com", "api.lever.co"],
         ["api.eu.lever.co", "api.ashbyhq.com"],
-        ["boards-api.greenhouse.io", "api.lever.co"],
-        ["api.eu.lever.co", "api.ashbyhq.com"],
+        ["boards-api.greenhouse.io", "api.smartrecruiters.com"],
+        ["api.lever.co", "api.eu.lever.co"],
     ]
     with (patch("utils.utils_helpers.os.replace", side_effect=replace),
           patch("requests.get", side_effect=get) as mocked):
@@ -515,9 +516,9 @@ def check_rotation_and_import(db):
             """).fetchone() == (1,)
     assert len(replacements) == 4 and not WATCHLIST.with_suffix(".json.tmp").exists()
     saved = {row["token"]: row for row in load_watchlist()["boards"]}
-    for token in ("missing", "empty"):
-        assert not saved[token]["active"] and saved[token]["last_status"] == "not_found"
-        assert saved[token]["last_fetched_at"]
+    assert not saved["missing"]["active"] and saved["missing"]["last_status"] == "not_found"
+    assert saved["empty"]["active"] and saved["empty"]["last_status"] == "empty"
+    assert saved["missing"]["last_fetched_at"] and saved["empty"]["last_fetched_at"]
     print("Bulk lazy import, 404 and SmartRecruiters empty board, rotation, cap, and atomic replace passed.")
 
 

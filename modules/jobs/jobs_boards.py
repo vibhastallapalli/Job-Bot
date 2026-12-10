@@ -1,6 +1,7 @@
 """Fetch internships directly from employer ATS APIs."""
 
 import threading
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -10,7 +11,7 @@ from modules.jobs.jobs_common import (
     _filter_reason, _normalize, description_text, insert_jobs, location_reason, score_jobs, title_reason,
 )
 from modules.jobs.jobs_freehire import DEFAULTS
-from modules.jobs.jobs_health import SourceRun, now, paused
+from modules.jobs.jobs_health import SourceRun, now, pause, paused
 from modules.jobs.jobs_watchlist import board_key, load_watchlist, update_watchlist, valid_board
 
 _LOCK = threading.Lock()
@@ -39,6 +40,7 @@ def board_page(run, ats, token, *, limit=100, offset=0, query=None, count_reques
             params["q"] = query
     try:
         return run.request(requests.get, url, params=params, block_source=f"ats:{ats}",
+                           auth_block_source=run.source if run.source.startswith("board:") else None,
                            count_request=count_request)
     except requests.HTTPError as error:
         if error.response is not None and error.response.status_code == 404:
@@ -83,9 +85,13 @@ def _board_locations(ats, raw):
 
 def _safe_url(url, domain, fallback):
     """Remote APIs are untrusted: only https links on the ATS's own domain are stored."""
+    if not isinstance(url, str) or "\\" in url:
+        return fallback
     try:
-        parts = urlsplit(url or "")
+        parts = urlsplit(url)
         host = parts.hostname or ""
+        # Reading the port also rejects malformed authorities accepted by urlsplit.
+        parts.port
     except ValueError:
         return fallback
     if parts.scheme == "https" and (host == domain or host.endswith("." + domain)):
@@ -167,6 +173,7 @@ class BoardsSource:
             if not watchlist["enabled"]:
                 return []
             inserted, updates, seen = [], {}, set()
+            auth_blocks = Counter()
             limit = watchlist.get("max_boards_per_run", 120)
             ordered = sorted(watchlist["boards"], key=lambda board: board.get("last_fetched_at") or "")
             def persist_updates():
@@ -202,6 +209,11 @@ class BoardsSource:
                         saved, run, status = self._fetch_board(db, board, source)
                         self.counts[source] = {**run.counts, "status": status}
                         updates[identity] = {"last_fetched_at": now(), "last_status": status}
+                        if run.block and run.block.status in (401, 403):
+                            auth_blocks[ats] += 1
+                            if auth_blocks[ats] == 2:
+                                with db:
+                                    pause(db, f"ats:{ats}", "Two boards returned HTTP 401 or 403 in one run")
                         if status == "not_found":
                             updates[identity]["active"] = False
                         inserted.extend(saved)
@@ -242,7 +254,10 @@ class BoardsSource:
             finally:
                 saved = insert_jobs(db, candidates, run.counts)
                 run.counts["inserted"] = len(saved)
-        return saved, run, "not_found" if not_found else run.status
+        status = "not_found" if not_found else run.status
+        if status == "ok" and board["ats"] == "smartrecruiters" and not run.counts["returned"]:
+            status = "empty"
+        return saved, run, status
 
     def _postings(self, run, board):
         ats, token = board["ats"], board["token"]
@@ -253,7 +268,7 @@ class BoardsSource:
             return
 
         if board.get("last_status") != "ok" and board_page(run, ats, token, limit=1)["totalFound"] == 0:
-            raise BoardNotFound(f"SmartRecruiters board {token} has no postings")
+            return
 
         seen = set()
         for term in ("intern", "co-op", "student"):
@@ -271,7 +286,8 @@ class BoardsSource:
                     parts = urlsplit(ref)
                     if parts.scheme != "https" or parts.netloc != SR_HOST:
                         raise ValueError("Unexpected SmartRecruiters detail host")
-                    detail = run.request(requests.get, ref, block_source=f"ats:{ats}")
+                    detail = run.request(requests.get, ref, block_source=f"ats:{ats}",
+                                         auth_block_source=run.source)
                     location = {**(raw.get("location") or {}), **(detail.get("location") or {})}
                     yield {**raw, **detail, "id": job_id, "location": location}
                 offset += len(jobs)

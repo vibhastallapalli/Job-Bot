@@ -5,6 +5,8 @@ import re
 
 import requests
 
+from modules.jobs.jobs_health import Blocked, RATE_LIMIT
+
 URL = "https://mcp.exa.ai/mcp"
 DEFAULT_QUERIES = [
     f"site:{domain} {role} {term}"
@@ -34,6 +36,13 @@ def _result(response, request_id):
     for message in messages:
         if message.get("id") == request_id:
             result = message.get("result")
+            error = message.get("error")
+            if isinstance(error, dict):
+                error = error.get("message")
+            if isinstance(result, dict) and result.get("isError"):
+                error = json.dumps(result.get("content", []))
+            if isinstance(error, str) and (RATE_LIMIT.search(error) or re.search(r"\bquota\b", error, re.I)):
+                raise Blocked("Exa MCP reported a rate limit or quota error")
             if "error" in message or not isinstance(result, dict) or result.get("isError"):
                 raise ValueError("Exa MCP returned an RPC or tool error")
             return result

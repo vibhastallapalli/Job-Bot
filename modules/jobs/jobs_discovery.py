@@ -9,7 +9,7 @@ import requests
 from modules.jobs.jobs_boards import BoardNotFound, board_jobs, board_page
 from modules.jobs.jobs_common import is_placement
 from modules.jobs.jobs_exa import DEFAULT_QUERIES, search_urls
-from modules.jobs.jobs_health import Blocked, SourceRun, now, paused
+from modules.jobs.jobs_health import Blocked, SourceRun, now, pause, paused
 from modules.jobs.jobs_watchlist import board_key, extract_board, load_watchlist, update_watchlist, valid_board
 
 DEFAULTS = {"enabled": True, "interval_days": 7, "max_new_boards": 25,
@@ -37,7 +37,8 @@ def _candidates(db, run, source, settings):
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    ats = _IMPORT_ATS.get((row.get("platform") or "").casefold())
+                    platform = row.get("platform")
+                    ats = _IMPORT_ATS.get(platform.casefold()) if isinstance(platform, str) else None
                     token = row.get("slug")
                     if valid_board(ats, token):
                         yield (ats, token), 0
@@ -60,12 +61,12 @@ def _verify_board(db, run, ats, token, source):
     try:
         payload = board_page(run, ats, token, limit=1, count_request=source != "exa")
         if ats == "smartrecruiters":
-            return payload["totalFound"] > 0
+            return "ok" if payload["totalFound"] > 0 else "unverified"
         board_jobs(ats, payload)
-        return True
+        return "ok"
     except BoardNotFound:
         return False
-    except (requests.RequestException, ValueError, KeyError) as error:
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
         run.status, run.note = "error", str(error)
         return False
 
@@ -127,12 +128,20 @@ def discover_boards(config, db):
                         if identity in known or (source != "import" and identity in tried):
                             continue
                         tried.add(identity)
-                        if source != "import" and not _verify_board(db, run, ats, token, source):
+                        try:
+                            status = "unverified" if source == "import" else _verify_board(db, run, ats, token, source)
+                        except Blocked as error:
+                            if collect_error is None:
+                                raise
+                            with db:
+                                pause(db, error.source or label, str(error))
+                            break
+                        if not status:
                             continue
                         via = f"search:{source}" if source in ("exa", "brave") else source
                         boards.append(dict(ats=ats, token=token, name=token, discovered_via=via,
                                            added_at=now(), active=True, last_fetched_at=None,
-                                           last_status="unverified" if source == "import" else "ok"))
+                                           last_status=status))
                         if source != "import":
                             remaining -= 1
                             if remaining == 0:
